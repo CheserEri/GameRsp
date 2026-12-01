@@ -551,6 +551,31 @@
     return true;
   }
 
+  // 传输记录页以外也显示一条正在进行的传输，避免接收端停在本机页时看不到进度
+  function updateTransferStrip() {
+    const strip = document.getElementById('transfer-strip');
+    if (!strip) return;
+    const active = state.transfers.active;
+    if (!active.length || state.view === 'transfers') {
+      strip.hidden = true;
+      return;
+    }
+    const item = active[0];
+    const receiving = item.direction !== 'send';
+    const percent = percentOf(item);
+    strip.hidden = false;
+    const dir = receiving ? 'receive' : 'send';
+    if (strip.dataset.dir !== dir) {
+      strip.dataset.dir = dir;
+      document.getElementById('strip-icon').innerHTML = icon(receiving ? 'download' : 'upload', 16);
+    }
+    document.getElementById('strip-title').textContent = `${receiving ? '正在接收' : '正在发送'} ${item.name}${
+      active.length > 1 ? ` 等 ${active.length} 个任务` : ''
+    }`;
+    document.getElementById('strip-pct').textContent = `${percent}%`;
+    document.getElementById('strip-fill').style.width = `${percent}%`;
+  }
+
   function historyRow(item) {
     const chipClass =
       item.status === 'done' ? 'done' : item.status === 'failed' ? 'failed' : 'cancelled';
@@ -676,6 +701,7 @@
     else if (state.view === 'transfers') html = transfersView();
     else if (state.view === 'settings') html = settingsHtml();
     viewEl.innerHTML = `<div class="page">${html}</div>`;
+    updateTransferStrip();
   }
 
   function renderAll() {
@@ -769,6 +795,7 @@
       // 忽略刷新失败
     }
     if (state.view === 'transfers') renderView();
+    else updateTransferStrip();
     renderSidebar();
   }
 
@@ -1032,6 +1059,8 @@
 
   document.querySelector('.side-settings').addEventListener('click', () => navigate('settings'));
 
+  document.getElementById('transfer-strip').addEventListener('click', () => navigate('transfers'));
+
   document.getElementById('settings-icon').innerHTML = icon('gear', 17);
   document.getElementById('win-min').addEventListener('click', () => api.window.minimize());
   document.getElementById('win-max').addEventListener('click', () => api.window.toggleMax());
@@ -1057,6 +1086,7 @@
 
     // 进度更新不重建侧栏，只有新任务增加时才刷新计数
     if (index < 0) renderSidebar();
+    updateTransferStrip();
 
     if (state.view === 'transfers') {
       if (index >= 0 && updateTransferCard(entry)) return;
@@ -1073,6 +1103,7 @@
     ].slice(0, 60);
     renderSidebar();
     if (state.view === 'transfers') renderView();
+    else updateTransferStrip();
     if (dto.status === 'done') toast(`${dto.name} 传输完成`);
     else if (dto.status === 'failed') toast(`${dto.name} 传输失败：${dto.error || '未知错误'}`, 'error');
   });

@@ -13,7 +13,7 @@ const { ping, sendGame } = require('./lib/transfer/client');
 const { History } = require('./lib/history');
 const { Discovery } = require('./lib/discovery');
 
-const APP_VERSION = '0.1.2';
+const APP_VERSION = '0.1.3';
 
 let win = null;
 let settings = null;
