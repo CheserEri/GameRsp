@@ -401,7 +401,6 @@ class TransferServer {
     if (!abs) return sendJson(res, 400, { error: '文件路径越界' });
 
     await fsp.mkdir(path.dirname(abs), { recursive: true });
-    const partPath = `${abs}.gamersp-part`;
     let lastTouch = 0;
     let received = 0;
     const server = this;
@@ -421,8 +420,9 @@ class TransferServer {
     });
 
     try {
-      await pipeline(req, counter, fs.createWriteStream(partPath));
-      await fsp.rename(partPath, abs);
+      // 直接写入目标文件：小文件海量时 rename 会额外触发一次文件扫描，
+      // 吞吐明显下降；文件完整性由发送端的大小校验保证，失败时删除半成品
+      await pipeline(req, counter, fs.createWriteStream(abs));
       session.filesDone += 1;
       this.touch(session);
       return sendJson(res, 200, { ok: true, rel });
@@ -430,9 +430,9 @@ class TransferServer {
       // 本次上传失败的字节没有落盘，回退进度，避免重试后接收端进度虚高
       session.bytesDone = Math.max(0, session.bytesDone - received);
       try {
-        await fsp.unlink(partPath);
+        await fsp.unlink(abs);
       } catch {
-        // 临时文件可能已不存在
+        // 文件可能已不存在
       }
       if (session.status === 'active') {
         if (req.destroyed) this.finish(session, 'cancelled', '对方中断了传输');
