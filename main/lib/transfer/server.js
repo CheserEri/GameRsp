@@ -1,0 +1,413 @@
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const crypto = require('crypto');
+const { Transform } = require('stream');
+const { pipeline } = require('stream/promises');
+const {
+  exists,
+  safeRelative,
+  resolveInside,
+  sanitizeFolderName,
+} = require('../sys/fsutil');
+
+const PROTOCOL = 1;
+const APP_ID = 'GameRsp';
+
+function sendJson(res, code, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function readJson(req, limit = 64 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error('请求体过大'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(text ? JSON.parse(text) : {});
+      } catch (err) {
+        reject(new Error('请求体不是合法 JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function normalizePeer(remote) {
+  if (!remote) return '';
+  return remote.replace(/^::ffff:/, '');
+}
+
+class TransferServer {
+  constructor({ getSettings, onEvent, onFinished }) {
+    this.getSettings = getSettings;
+    this.onEvent = onEvent;
+    this.onFinished = onFinished;
+    this.sessions = new Map();
+    this.server = null;
+    this.port = 0;
+  }
+
+  async start(preferredPort) {
+    const base = Number(preferredPort) || 24800;
+    for (let offset = 0; offset < 10; offset += 1) {
+      const port = base + offset;
+      try {
+        this.server = await this.listenOnce(port);
+        this.port = port;
+        return port;
+      } catch (err) {
+        if (err.code !== 'EADDRINUSE') throw err;
+      }
+    }
+    throw new Error('24800-24809 端口均被占用，请在设置中更换端口');
+  }
+
+  listenOnce(port) {
+    return new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        this.handle(req, res).catch((err) => {
+          if (!res.headersSent) sendJson(res, 500, { error: err.message || '服务器内部错误' });
+          else res.destroy();
+        });
+      });
+      server.once('error', reject);
+      server.listen(port, '0.0.0.0', () => {
+        server.removeListener('error', reject);
+        resolve(server);
+      });
+    });
+  }
+
+  async stop() {
+    if (!this.server) return;
+    await new Promise((resolve) => this.server.close(resolve));
+    this.server = null;
+  }
+
+  list() {
+    return [...this.sessions.values()].map((session) => this.toDto(session));
+  }
+
+  get(id) {
+    return this.sessions.get(id);
+  }
+
+  cancelSession(id, reason = '本机取消了接收') {
+    const session = this.sessions.get(id);
+    if (session && session.status === 'active') {
+      this.finish(session, 'cancelled', reason);
+      return true;
+    }
+    return false;
+  }
+
+  toDto(session) {
+    return {
+      id: session.id,
+      clientId: session.clientId || '',
+      direction: 'receive',
+      name: session.name,
+      launcher: session.launcher,
+      bytesDone: session.bytesDone,
+      totalBytes: session.totalBytes,
+      filesDone: session.filesDone,
+      fileCount: session.fileCount,
+      status: session.status,
+      speed: session.speed || 0,
+      startedAt: session.startedAt,
+      finishedAt: session.finishedAt || 0,
+      peer: session.peer,
+      destPath: session.destPath,
+      error: session.error || '',
+    };
+  }
+
+  touch(session, force = false) {
+    const now = Date.now();
+    if (session._lastSampleAt == null) {
+      session._lastSampleAt = now;
+      session._lastSampleBytes = session.bytesDone;
+    }
+    if (force || now - session._lastSampleAt >= 400) {
+      const dt = Math.max(0.001, (now - session._lastSampleAt) / 1000);
+      const delta = Math.max(0, session.bytesDone - session._lastSampleBytes);
+      session.speed = delta / dt;
+      session._lastSampleAt = now;
+      session._lastSampleBytes = session.bytesDone;
+      this.onEvent(this.toDto(session));
+    }
+  }
+
+  finish(session, status, error = '') {
+    session.status = status;
+    session.error = error;
+    session.speed = 0;
+    session.finishedAt = Date.now();
+    this.onEvent(this.toDto(session));
+    this.onFinished(this.toDto(session));
+  }
+
+  resolveTargetDir(root, name) {
+    const safe = sanitizeFolderName(name);
+    let candidate = path.join(root, safe);
+    if (!fs.existsSync(candidate)) return candidate;
+    // 已存在且带 GameRsp 标记，视为同一款游戏的续传目录
+    if (fs.existsSync(path.join(candidate, '.gamersp', 'manifest.json'))) return candidate;
+    if (fs.existsSync(path.join(candidate, '.gamersp', 'session.json'))) return candidate;
+    for (let index = 2; index < 100; index += 1) {
+      candidate = path.join(root, `${safe} (${index})`);
+      if (!fs.existsSync(candidate)) return candidate;
+    }
+    return path.join(root, `${safe} (${Date.now()})`);
+  }
+
+  async handle(req, res) {
+    const url = new URL(req.url, 'http://localhost');
+    let pathname;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      return sendJson(res, 400, { error: '非法路径' });
+    }
+
+    if (pathname === '/api/ping' && req.method === 'GET') {
+      const settings = this.getSettings();
+      return sendJson(res, 200, {
+        app: APP_ID,
+        protocol: PROTOCOL,
+        version: 1,
+        deviceName: settings.deviceName,
+        port: this.port,
+        platform: process.platform,
+        receiveEnabled: Boolean(settings.receiveEnabled),
+      });
+    }
+
+    if (pathname === '/api/transfers' && req.method === 'POST') {
+      return this.createTransfer(req, res);
+    }
+
+    if (pathname === '/api/transfers' && req.method === 'GET') {
+      return sendJson(res, 200, { transfers: this.list() });
+    }
+
+    const match = pathname.match(/^\/api\/transfers\/([A-Za-z0-9_-]+)\/(check|file|complete|cancel)$/);
+    if (match) {
+      const session = this.sessions.get(match[1]);
+      if (!session) return sendJson(res, 404, { error: '传输任务不存在' });
+      const action = match[2];
+      if (action === 'check' && req.method === 'POST') return this.checkFiles(req, res, session);
+      if (action === 'file' && req.method === 'PUT') return this.receiveFile(req, res, session, url);
+      if (action === 'complete' && req.method === 'POST') return this.completeTransfer(req, res, session);
+      if (action === 'cancel' && req.method === 'POST') return this.cancelTransfer(req, res, session);
+    }
+
+    return sendJson(res, 404, { error: '接口不存在' });
+  }
+
+  async createTransfer(req, res) {
+    const settings = this.getSettings();
+    if (!settings.receiveEnabled) {
+      return sendJson(res, 409, { error: '目标设备未开启接收模式' });
+    }
+    const body = await readJson(req);
+    const name = String(body.name || '').trim();
+    if (!name) return sendJson(res, 400, { error: '缺少游戏名称' });
+
+    const receiveDir = settings.receiveDir;
+    try {
+      await fsp.mkdir(receiveDir, { recursive: true });
+    } catch (err) {
+      return sendJson(res, 500, { error: `接收目录不可用: ${err.message}` });
+    }
+
+    const destPath = this.resolveTargetDir(receiveDir, name);
+    await fsp.mkdir(destPath, { recursive: true });
+
+    // 先落一个会话标记，应用中途退出后再次发送仍能复用同一目录续传
+    try {
+      const metaDir = path.join(destPath, '.gamersp');
+      await fsp.mkdir(metaDir, { recursive: true });
+      await fsp.writeFile(
+        path.join(metaDir, 'session.json'),
+        JSON.stringify(
+          {
+            app: APP_ID,
+            name,
+            launcher: body.launcher || '',
+            sourcePath: body.sourcePath || '',
+            sourceDevice: body.sourceDevice || '',
+            startedAt: Date.now(),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } catch {
+      // 标记写入失败不影响本次传输
+    }
+
+    const session = {
+      id: `r_${crypto.randomUUID()}`,
+      direction: 'receive',
+      clientId: String(body.clientId || ''),
+      name,
+      launcher: String(body.launcher || 'custom'),
+      sourcePath: String(body.sourcePath || ''),
+      sourceDevice: String(body.sourceDevice || ''),
+      peer: normalizePeer(req.socket.remoteAddress),
+      destPath,
+      totalBytes: Number(body.totalBytes || 0),
+      fileCount: Number(body.fileCount || 0),
+      bytesDone: 0,
+      filesDone: 0,
+      status: 'active',
+      speed: 0,
+      startedAt: Date.now(),
+      finishedAt: 0,
+      error: '',
+    };
+    this.sessions.set(session.id, session);
+    this.onEvent(this.toDto(session));
+    return sendJson(res, 200, { id: session.id, destPath });
+  }
+
+  async checkFiles(req, res, session) {
+    const body = await readJson(req);
+    const files = Array.isArray(body.files) ? body.files : [];
+    const missing = [];
+    let skippedBytes = 0;
+    let skippedFiles = 0;
+    for (const item of files) {
+      const rel = safeRelative(item && item.rel);
+      if (!rel) continue;
+      const size = Number(item.size || 0);
+      const abs = resolveInside(session.destPath, rel);
+      if (!abs) continue;
+      let matched = false;
+      try {
+        const stat = await fsp.stat(abs);
+        if (stat.isFile() && stat.size === size) matched = true;
+      } catch {
+        matched = false;
+      }
+      if (matched) {
+        skippedBytes += size;
+        skippedFiles += 1;
+      } else {
+        missing.push({ rel, size });
+      }
+    }
+    session.bytesDone = skippedBytes;
+    session.filesDone = skippedFiles;
+    this.onEvent(this.toDto(session));
+    return sendJson(res, 200, { missing, skippedBytes, skippedFiles });
+  }
+
+  async receiveFile(req, res, session, url) {
+    if (session.status !== 'active') {
+      return sendJson(res, 409, { error: '当前任务不可写入' });
+    }
+    const rel = safeRelative(url.searchParams.get('rel'));
+    if (!rel) return sendJson(res, 400, { error: '非法文件路径' });
+    const abs = resolveInside(session.destPath, rel);
+    if (!abs) return sendJson(res, 400, { error: '文件路径越界' });
+
+    await fsp.mkdir(path.dirname(abs), { recursive: true });
+    const partPath = `${abs}.gamersp-part`;
+    let lastTouch = 0;
+    const server = this;
+
+    const counter = new Transform({
+      transform(chunk, _encoding, callback) {
+        session.bytesDone += chunk.length;
+        const now = Date.now();
+        if (now - lastTouch > 400) {
+          lastTouch = now;
+          server.touch(session);
+        }
+        callback(null, chunk);
+      },
+    });
+
+    try {
+      await pipeline(req, counter, fs.createWriteStream(partPath));
+      await fsp.rename(partPath, abs);
+      session.filesDone += 1;
+      this.touch(session, true);
+      return sendJson(res, 200, { ok: true, rel });
+    } catch (err) {
+      try {
+        await fsp.unlink(partPath);
+      } catch {
+        // 临时文件可能已不存在
+      }
+      if (req.aborted) {
+        this.finish(session, 'cancelled', '对方中断了传输');
+      } else {
+        this.finish(session, 'failed', `写入失败: ${err.message}`);
+      }
+      if (!res.headersSent) return sendJson(res, 500, { error: err.message });
+      return res.destroy();
+    }
+  }
+
+  async completeTransfer(req, res, session) {
+    try {
+      const metaDir = path.join(session.destPath, '.gamersp');
+      await fsp.mkdir(metaDir, { recursive: true });
+      const manifest = {
+        app: APP_ID,
+        protocol: PROTOCOL,
+        name: session.name,
+        launcher: session.launcher,
+        sourcePath: session.sourcePath,
+        sourceDevice: session.sourceDevice,
+        receivedAt: Date.now(),
+        totalBytes: session.totalBytes,
+        fileCount: session.fileCount,
+        destPath: session.destPath,
+      };
+      await fsp.writeFile(
+        path.join(metaDir, 'manifest.json'),
+        JSON.stringify(manifest, null, 2),
+        'utf8'
+      );
+      this.finish(session, 'done');
+      return sendJson(res, 200, { ok: true, destPath: session.destPath });
+    } catch (err) {
+      this.finish(session, 'failed', `收尾失败: ${err.message}`);
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
+
+  async cancelTransfer(req, res, session) {
+    if (session.status === 'active') {
+      this.finish(session, 'cancelled', '对方取消了传输');
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+}
+
+module.exports = { TransferServer, APP_ID, PROTOCOL };

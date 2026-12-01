@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    />
+    <title>GameRsp</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="titlebar">
+        <div class="brand">
+          <span class="brand-mark">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 17V7" />
+              <path d="M12 17V10" />
+              <path d="M19 17V4" />
+              <path d="M3 17h18" />
+            </svg>
+          </span>
+          <span class="brand-name">GameRsp</span>
+          <span class="brand-sub">局域游戏迁移</span>
+        </div>
+        <div class="titlebar-actions">
+          <button class="win-btn" id="win-min" title="最小化">
+            <svg viewBox="0 0 24 24"><path d="M5 12h14" /></svg>
+          </button>
+          <button class="win-btn" id="win-max" title="最大化">
+            <svg viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="1.5" /></svg>
+          </button>
+          <button class="win-btn win-close" id="win-close" title="关闭">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="shell">
+        <aside class="sidebar">
+          <div class="side-scroll" id="sidebar-body"></div>
+          <button class="side-item side-settings" data-view="settings">
+            <span class="side-icon" id="settings-icon"></span>
+            <span class="side-label">设置</span>
+          </button>
+        </aside>
+        <main class="content" id="view"></main>
+      </div>
+    </div>
+
+    <div id="modal-root"></div>
+    <div id="toast-root"></div>
+
+    <script src="mock.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

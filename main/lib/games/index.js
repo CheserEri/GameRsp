@@ -1,0 +1,71 @@
+'use strict';
+
+const path = require('path');
+const steam = require('./steam');
+const epic = require('./epic');
+const mihoyo = require('./mihoyo');
+const { exists, measureDir } = require('../sys/fsutil');
+
+const LAUNCHER_RANK = { steam: 0, epic: 1, mihoyo: 2, custom: 3 };
+
+async function scanCustom(customGames, errors) {
+  const games = [];
+  for (const entry of customGames) {
+    if (!entry || !entry.path) continue;
+    const existsOnDisk = await exists(entry.path);
+    let sizeBytes = 0;
+    let fileCount = 0;
+    if (existsOnDisk) {
+      try {
+        const measured = await measureDir(entry.path);
+        sizeBytes = measured.totalBytes;
+        fileCount = measured.fileCount;
+      } catch (err) {
+        errors.push(`自定义路径 ${entry.path}: ${err.message}`);
+      }
+    }
+    games.push({
+      id: entry.id || `custom:${path.resolve(entry.path)}`,
+      launcher: 'custom',
+      launcherName: '自定义',
+      name: entry.name || path.basename(entry.path),
+      path: path.resolve(entry.path),
+      sizeBytes,
+      fileCount,
+      exists: existsOnDisk,
+      source: 'custom',
+      appId: '',
+      meta: { addedAt: entry.addedAt || 0 },
+    });
+  }
+  return games;
+}
+
+async function scanAll(settings) {
+  const errors = [];
+  const tasks = [
+    ['Steam', steam.scan],
+    ['Epic Games', epic.scan],
+    ['米哈游', mihoyo.scan],
+  ];
+  const settled = await Promise.all(
+    tasks.map(async ([label, fn]) => {
+      try {
+        return await fn();
+      } catch (err) {
+        errors.push(`${label} 扫描失败: ${err.message}`);
+        return [];
+      }
+    })
+  );
+  const custom = await scanCustom(settings.customGames || [], errors);
+  const games = [...settled.flat(), ...custom];
+  games.sort((a, b) => {
+    const rank = (LAUNCHER_RANK[a.launcher] ?? 9) - (LAUNCHER_RANK[b.launcher] ?? 9);
+    if (rank !== 0) return rank;
+    return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
+  });
+  return { games, errors };
+}
+
+module.exports = { scanAll };

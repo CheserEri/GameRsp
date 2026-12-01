@@ -1,0 +1,291 @@
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const { Transform } = require('stream');
+const { pipeline } = require('stream/promises');
+const { listFiles } = require('../sys/fsutil');
+
+const APP_ID = 'GameRsp';
+
+function requestJson({ host, port, path: reqPath, method = 'GET', body = null, timeout = 10000 }) {
+  return new Promise((resolve, reject) => {
+    const payload = body == null ? null : Buffer.from(JSON.stringify(body), 'utf8');
+    const headers = {};
+    if (payload) {
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      headers['Content-Length'] = payload.length;
+    }
+    const req = http.request(
+      { host, port, path: reqPath, method, headers, timeout },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = text ? JSON.parse(text) : null;
+          } catch {
+            json = null;
+          }
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve(json || {});
+          } else {
+            reject(new Error((json && json.error) || `HTTP ${res.statusCode}`));
+          }
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('连接超时')));
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function ping(host, port, timeout = 1500) {
+  const data = await requestJson({ host, port, path: '/api/ping', timeout });
+  if (!data || data.app !== APP_ID) throw new Error('对方不是 GameRsp 客户端');
+  return data;
+}
+
+function uploadFile({ host, port, id, file, onBytes, signal }) {
+  return new Promise((resolve, reject) => {
+    const reqPath = `/api/transfers/${id}/file?rel=${encodeURIComponent(file.rel)}`;
+    const req = http.request(
+      {
+        host,
+        port,
+        path: reqPath,
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': file.size,
+          'X-File-Size': String(file.size),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve();
+            return;
+          }
+          let message = text;
+          try {
+            message = JSON.parse(text).error || text;
+          } catch {
+            // 保留原始文本
+          }
+          reject(new Error(message || `HTTP ${res.statusCode}`));
+        });
+      }
+    );
+
+    req.setTimeout(120000, () => req.destroy(new Error('上传超时')));
+    req.on('error', reject);
+
+    const stream = fs.createReadStream(file.abs);
+    const counter = new Transform({
+      transform(chunk, _encoding, callback) {
+        onBytes(chunk.length);
+        callback(null, chunk);
+      },
+    });
+
+    const onAbort = () => {
+      stream.destroy(new Error('已取消'));
+      req.destroy(new Error('已取消'));
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    req.on('close', () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    });
+
+    pipeline(stream, counter, req).catch(reject);
+  });
+}
+
+async function runPool(items, limit, worker) {
+  let cursor = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (true) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= items.length) return;
+      await worker(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+}
+
+async function cancel(host, port, id) {
+  try {
+    await requestJson({
+      host,
+      port,
+      path: `/api/transfers/${id}/cancel`,
+      method: 'POST',
+      timeout: 3000,
+    });
+  } catch {
+    // 取消失败不影响本地状态
+  }
+}
+
+async function sendGame({ host, port, game, sourceDevice, clientId, signal, onProgress }) {
+  const peer = await ping(host, port);
+  if (!peer.receiveEnabled) throw new Error('对方未开启接收模式');
+
+  const files = await listFiles(game.path);
+  if (!files.length) throw new Error('游戏目录为空，无法发送');
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+
+  const created = await requestJson({
+    host,
+    port,
+    path: '/api/transfers',
+    method: 'POST',
+    body: {
+      clientId: clientId || '',
+      name: game.name,
+      launcher: game.launcher,
+      sourcePath: game.path,
+      totalBytes,
+      fileCount: files.length,
+      sourceDevice: sourceDevice || '',
+    },
+    timeout: 15000,
+  });
+  const id = created.id;
+
+  const check = await requestJson({
+    host,
+    port,
+    path: `/api/transfers/${id}/check`,
+    method: 'POST',
+    body: { files: files.map((file) => ({ rel: file.rel, size: file.size })) },
+    timeout: 30000,
+  });
+  const missing = Array.isArray(check.missing) ? check.missing : [];
+  const missingSet = new Set(missing.map((item) => item.rel));
+  const byRel = new Map(files.map((file) => [file.rel, file]));
+
+  let bytesDone = Number(check.skippedBytes || 0);
+  let filesDone = Number(check.skippedFiles || 0);
+  let speed = 0;
+  let lastAt = Date.now();
+  let lastBytes = bytesDone;
+
+  const emitProgress = (payload) => onProgress({ clientId: clientId || '', ...payload });
+
+  const report = (status, force = false) => {
+    const now = Date.now();
+    if (force || now - lastAt >= 280) {
+      const dt = Math.max(0.001, (now - lastAt) / 1000);
+      speed = Math.max(0, (bytesDone - lastBytes) / dt);
+      lastAt = now;
+      lastBytes = bytesDone;
+      emitProgress({
+        id,
+        status,
+        bytesDone,
+        totalBytes,
+        filesDone,
+        fileCount: files.length,
+        speed,
+      });
+    }
+  };
+
+  report('active', true);
+
+  try {
+    const queue = missing.filter((item) => missingSet.has(item.rel));
+    await runPool(queue, 2, async (item) => {
+      if (signal && signal.aborted) throw new Error('已取消');
+      const file = byRel.get(item.rel);
+      if (!file) return;
+
+      let uploaded = 0;
+      let attempts = 0;
+      while (true) {
+        if (signal && signal.aborted) throw new Error('已取消');
+        try {
+          await uploadFile({
+            host,
+            port,
+            id,
+            file,
+            signal,
+            onBytes: (count) => {
+              uploaded += count;
+              bytesDone += count;
+              report('active');
+            },
+          });
+          filesDone += 1;
+          report('active', true);
+          return;
+        } catch (err) {
+          if (signal && signal.aborted) throw err;
+          bytesDone -= uploaded;
+          uploaded = 0;
+          attempts += 1;
+          if (attempts >= 2) throw err;
+        }
+      }
+    });
+
+    if (signal && signal.aborted) throw new Error('已取消');
+
+    await requestJson({
+      host,
+      port,
+      path: `/api/transfers/${id}/complete`,
+      method: 'POST',
+      timeout: 30000,
+    });
+    emitProgress({
+      id,
+      status: 'done',
+      bytesDone: Math.max(bytesDone, totalBytes),
+      totalBytes,
+      filesDone: files.length,
+      fileCount: files.length,
+      speed: 0,
+    });
+    return { id, clientId: clientId || '', destPath: created.destPath, skippedFiles: check.skippedFiles || 0 };
+  } catch (err) {
+    if (signal && signal.aborted) {
+      await cancel(host, port, id);
+      emitProgress({
+        id,
+        status: 'cancelled',
+        bytesDone,
+        totalBytes,
+        filesDone,
+        fileCount: files.length,
+        speed: 0,
+      });
+      throw new Error('已取消');
+    }
+    emitProgress({
+      id,
+      status: 'failed',
+      bytesDone,
+      totalBytes,
+      filesDone,
+      fileCount: files.length,
+      speed: 0,
+      error: err.message,
+    });
+    await cancel(host, port, id);
+    throw err;
+  }
+}
+
+module.exports = { ping, sendGame, cancel, APP_ID };
