@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('gamersp', {
   pickFolder: (options) => ipcRenderer.invoke('dialog:pickFolder', options),
   getDiscovered: () => ipcRenderer.invoke('discovery:list'),
   onDiscovery: (callback) => subscribe('discovery:update', callback),
+  getLauncherIcons: () => ipcRenderer.invoke('launcher:icons'),
+  onLauncherIcons: (callback) => subscribe('launcher:icons', callback),
   pingPeer: (ip, port) => ipcRenderer.invoke('peer:ping', { ip, port }),
   sendGame: (payload) => ipcRenderer.invoke('transfer:send', payload),
   cancelTransfer: (id) => ipcRenderer.invoke('transfer:cancel', { id }),

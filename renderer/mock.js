@@ -142,6 +142,7 @@
       appVersion: '0.1.0',
       serverError: '',
       userData: '',
+      launcherIcons: {},
     }),
     getSettings: async () => ({ ...settings }),
     saveSettings: async (patch) => {
@@ -163,6 +164,8 @@
       },
     ],
     onDiscovery: () => () => {},
+    getLauncherIcons: async () => ({}),
+    onLauncherIcons: () => () => {},
     pingPeer: async () => ({
       ok: true,
       peer: { app: 'GameRsp', deviceName: 'WORKSTATION', port: 24800, receiveEnabled: true },

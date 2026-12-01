@@ -2,9 +2,13 @@
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const { app } = require('electron');
-const { psText, quotePs } = require('../sys/win');
+const {
+  cacheFileName,
+  toDataUrl,
+  extractIcons,
+  iconCacheDir,
+} = require('../iconCache');
 
 // 这些名字通常是安装器、修复工具或辅助进程，不是游戏主程序
 const HELPER_PATTERN =
@@ -91,76 +95,8 @@ function resolveExecutable(game) {
   return candidates[0].path;
 }
 
-function cacheFileName(exePath) {
-  let stat = null;
-  try {
-    stat = fs.statSync(exePath);
-  } catch {
-    stat = null;
-  }
-  const raw = `${exePath.toLowerCase()}|${stat ? stat.mtimeMs : 0}|${stat ? stat.size : 0}`;
-  return `${crypto.createHash('md5').update(raw).digest('hex')}.png`;
-}
-
-function buildScript(jobs) {
-  const pairs = jobs
-    .map((job) => `  @{ src = ${quotePs(job.exe)}; out = ${quotePs(job.out)} }`)
-    .join('\n');
-
-  return [
-    'Add-Type -AssemblyName System.Drawing',
-    "Add-Type -TypeDefinition @'",
-    'using System;',
-    'using System.Drawing;',
-    'using System.Runtime.InteropServices;',
-    'public static class GameRspIcon {',
-    '  [DllImport("user32.dll", CharSet = CharSet.Unicode)]',
-    '  private static extern uint PrivateExtractIcons(string file, int index, int cx, int cy, IntPtr[] icons, uint[] ids, uint count, uint flags);',
-    '  [DllImport("user32.dll")]',
-    '  private static extern bool DestroyIcon(IntPtr handle);',
-    '  public static void Save(string file, string output, int size) {',
-    '    int[] sizes = new int[] { size, 128, 64, 48, 32 };',
-    '    foreach (int requested in sizes) {',
-    '      IntPtr[] icons = new IntPtr[1];',
-    '      uint[] ids = new uint[1];',
-    '      uint count = PrivateExtractIcons(file, 0, requested, requested, icons, ids, 1, 0);',
-    '      if (count == 0 || icons[0] == IntPtr.Zero) continue;',
-    '      try {',
-    '        using (Icon icon = Icon.FromHandle(icons[0])) {',
-    '          using (Bitmap bitmap = icon.ToBitmap()) {',
-    '            bitmap.Save(output, System.Drawing.Imaging.ImageFormat.Png);',
-    '          }',
-    '        }',
-    '        return;',
-    '      } finally {',
-    '        DestroyIcon(icons[0]);',
-    '      }',
-    '    }',
-    '    throw new Exception("no icon resource");',
-    '  }',
-    '}',
-    "'@ -ReferencedAssemblies System.Drawing",
-    '$targets = @(',
-    pairs,
-    ')',
-    'foreach ($t in $targets) {',
-    '  try {',
-    '    [GameRspIcon]::Save($t.src, $t.out, 256)',
-    "    Write-Output ('OK|' + $t.out)",
-    '  } catch {',
-    "    Write-Output ('FAIL|' + $t.out + '|' + $_.Exception.Message)",
-    '  }',
-    '}',
-  ].join('\n');
-}
-
-function toDataUrl(file) {
-  const buffer = fs.readFileSync(file);
-  return `data:image/png;base64,${buffer.toString('base64')}`;
-}
-
 async function attachIcons(games) {
-  const cacheDir = path.join(app.getPath('userData'), 'icon-cache');
+  const cacheDir = iconCacheDir(app.getPath('userData'));
   fs.mkdirSync(cacheDir, { recursive: true });
 
   const jobs = [];
@@ -182,7 +118,7 @@ async function attachIcons(games) {
 
   if (!jobs.length) return games;
 
-  await psText(buildScript(jobs));
+  await extractIcons(jobs);
 
   for (const job of jobs) {
     if (!fs.existsSync(job.out)) continue;

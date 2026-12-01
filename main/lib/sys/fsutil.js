@@ -46,7 +46,7 @@ async function measureDir(root) {
 
 // 发送端文件清单：rel 统一使用 / 分隔，便于跨机器按相对路径落地
 async function listFiles(root) {
-  const files = [];
+  const pending = [];
   const stack = [{ dir: root, rel: '' }];
   while (stack.length) {
     const current = stack.pop();
@@ -63,13 +63,35 @@ async function listFiles(root) {
       if (entry.isDirectory()) {
         stack.push({ dir: full, rel });
       } else if (entry.isFile()) {
-        const stat = await fsp.stat(full);
-        files.push({ rel, abs: full, size: stat.size, mtimeMs: stat.mtimeMs });
+        pending.push({ abs: full, rel });
       }
     }
   }
-  files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
-  return files;
+
+  const files = new Array(pending.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(16, pending.length) }, async () => {
+    while (true) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= pending.length) return;
+      const item = pending[index];
+      try {
+        const stat = await fsp.stat(item.abs);
+        files[index] = {
+          rel: item.rel,
+          abs: item.abs,
+          size: stat.size,
+          mtimeMs: stat.mtimeMs,
+        };
+      } catch {
+        files[index] = null;
+      }
+    }
+  });
+  await Promise.all(workers);
+
+  return files.filter(Boolean).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
 }
 
 function safeRelative(rel) {

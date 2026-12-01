@@ -14,6 +14,7 @@ const {
   sanitizeFolderName,
 } = require('../sys/fsutil');
 const { findReceiveRoot } = require('../games/receiveRoot');
+const { SpeedMeter } = require('./speed');
 
 const PROTOCOL = 1;
 const APP_ID = 'GameRsp';
@@ -103,6 +104,9 @@ class TransferServer {
       });
       // 单个文件是一个长连接请求，超过 Node 默认 300s 会被强制中断，大文件必须关闭该限制
       server.requestTimeout = 0;
+      // 小文件靠连接复用省掉 TCP 握手；默认 5s 空闲回收太短，多并发下会频繁重建连接
+      server.keepAliveTimeout = 60000;
+      server.headersTimeout = 65000;
       server.once('error', reject);
       server.listen(port, '0.0.0.0', () => {
         server.removeListener('error', reject);
@@ -162,23 +166,18 @@ class TransferServer {
 
   touch(session, force = false) {
     const now = Date.now();
-    if (session._lastSampleAt == null) {
-      session._lastSampleAt = now;
-      session._lastSampleBytes = session.bytesDone;
-    }
-    const elapsed = now - session._lastSampleAt;
-    // 速度只在 400ms 采样窗口内计算；单文件完成时的强制上报沿用上次速度，
-    // 避免毫秒级间隔算出 0 或尖峰，造成接收端速度/剩余时间反复闪烁
-    if (elapsed >= 400) {
-      const dt = Math.max(0.001, elapsed / 1000);
-      const delta = Math.max(0, session.bytesDone - session._lastSampleBytes);
-      session.speed = delta / dt;
-      session._lastSampleAt = now;
-      session._lastSampleBytes = session.bytesDone;
-    }
-    if (force || elapsed >= 400) {
+    if (session._lastEmitAt == null) session._lastEmitAt = now;
+    const elapsed = now - session._lastEmitAt;
+    // 速度按 2.5 秒滑动窗口、500ms 采样一次；强制上报沿用上次速度
+    if (elapsed >= 500) {
+      if (session.speedMeter) {
+        session.speed = session.speedMeter.sample(session.bytesDone, now);
+      }
+      session._lastEmitAt = now;
       this.onEvent(this.toDto(session));
+      return;
     }
+    if (force) this.onEvent(this.toDto(session));
   }
 
   finish(session, status, error = '') {
@@ -349,6 +348,8 @@ class TransferServer {
       finishedAt: 0,
       error: '',
       requests: new Set(),
+      speedMeter: new SpeedMeter(),
+      dirs: new Set(),
     };
     this.sessions.set(session.id, session);
     this.onEvent(this.toDto(session));
@@ -358,31 +359,53 @@ class TransferServer {
   async checkFiles(req, res, session) {
     const body = await readJson(req);
     const files = Array.isArray(body.files) ? body.files : [];
+    const results = new Array(files.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(16, files.length) }, async () => {
+      while (true) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= files.length) return;
+        const item = files[index];
+        const rel = safeRelative(item && item.rel);
+        if (!rel) {
+          results[index] = null;
+          continue;
+        }
+        const size = Number(item.size || 0);
+        const abs = resolveInside(session.destPath, rel);
+        if (!abs) {
+          results[index] = null;
+          continue;
+        }
+        let matched = false;
+        try {
+          const stat = await fsp.stat(abs);
+          matched = stat.isFile() && stat.size === size;
+        } catch {
+          matched = false;
+        }
+        results[index] = { rel, size, matched };
+      }
+    });
+    await Promise.all(workers);
+
     const missing = [];
     let skippedBytes = 0;
     let skippedFiles = 0;
-    for (const item of files) {
-      const rel = safeRelative(item && item.rel);
-      if (!rel) continue;
-      const size = Number(item.size || 0);
-      const abs = resolveInside(session.destPath, rel);
-      if (!abs) continue;
-      let matched = false;
-      try {
-        const stat = await fsp.stat(abs);
-        if (stat.isFile() && stat.size === size) matched = true;
-      } catch {
-        matched = false;
-      }
-      if (matched) {
-        skippedBytes += size;
+    for (const result of results) {
+      if (!result) continue;
+      if (result.matched) {
+        skippedBytes += result.size;
         skippedFiles += 1;
       } else {
-        missing.push({ rel, size });
+        missing.push({ rel: result.rel, size: result.size });
       }
     }
     session.bytesDone = skippedBytes;
     session.filesDone = skippedFiles;
+    if (session.speedMeter) session.speedMeter.reset(session.bytesDone);
+    session.speed = 0;
     this.onEvent(this.toDto(session));
     return sendJson(res, 200, { missing, skippedBytes, skippedFiles });
   }
@@ -400,8 +423,11 @@ class TransferServer {
     const abs = resolveInside(session.destPath, rel);
     if (!abs) return sendJson(res, 400, { error: '文件路径越界' });
 
-    await fsp.mkdir(path.dirname(abs), { recursive: true });
-    const partPath = `${abs}.gamersp-part`;
+    const parentDir = path.dirname(abs);
+    if (!session.dirs.has(parentDir)) {
+      await fsp.mkdir(parentDir, { recursive: true });
+      session.dirs.add(parentDir);
+    }
     let lastTouch = 0;
     let received = 0;
     const server = this;
@@ -412,7 +438,7 @@ class TransferServer {
         received += chunk.length;
         session.bytesDone += chunk.length;
         const now = Date.now();
-        if (now - lastTouch > 400) {
+        if (now - lastTouch > 500) {
           lastTouch = now;
           server.touch(session);
         }
@@ -421,18 +447,19 @@ class TransferServer {
     });
 
     try {
-      await pipeline(req, counter, fs.createWriteStream(partPath));
-      await fsp.rename(partPath, abs);
+      // 直接写入目标文件：海量小文件时临时文件 + rename 会多一次元数据操作和杀软扫描
+      await pipeline(req, counter, fs.createWriteStream(abs, { highWaterMark: 1024 * 1024 }));
       session.filesDone += 1;
       this.touch(session);
       return sendJson(res, 200, { ok: true, rel });
     } catch (err) {
       // 本次上传失败的字节没有落盘，回退进度，避免重试后接收端进度虚高
       session.bytesDone = Math.max(0, session.bytesDone - received);
+      if (session.speedMeter) session.speedMeter.reset(session.bytesDone);
       try {
-        await fsp.unlink(partPath);
+        await fsp.unlink(abs);
       } catch {
-        // 临时文件可能已不存在
+        // 文件可能已不存在
       }
       if (session.status === 'active') {
         if (req.destroyed) this.finish(session, 'cancelled', '对方中断了传输');

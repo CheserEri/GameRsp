@@ -12,6 +12,7 @@ const { TransferServer } = require('./lib/transfer/server');
 const { ping, sendGame } = require('./lib/transfer/client');
 const { History } = require('./lib/history');
 const { Discovery } = require('./lib/discovery');
+const { getLauncherIcons } = require('./lib/launchers');
 
 const APP_VERSION = '0.1.3';
 
@@ -19,6 +20,7 @@ let win = null;
 let settings = null;
 let server = null;
 let discovery = null;
+let launcherIcons = {};
 let history = null;
 let serverError = '';
 let scanCache = { at: 0, data: null };
@@ -138,6 +140,7 @@ function registerIpc() {
     platform: process.platform,
     appVersion: APP_VERSION,
     serverError,
+    launcherIcons,
     userData: app.getPath('userData'),
   }));
 
@@ -197,6 +200,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('discovery:list', () => (discovery ? discovery.list() : []));
+  ipcMain.handle('launcher:icons', () => launcherIcons);
 
   ipcMain.handle('games:scan', async (_event, force = false) => {
     const data = await getGames(Boolean(force));
@@ -439,6 +443,15 @@ if (!gotLock && !isShot) {
 
     registerIpc();
     createWindow();
+
+    getLauncherIcons()
+      .then((icons) => {
+        launcherIcons = icons || {};
+        broadcast('launcher:icons', launcherIcons);
+      })
+      .catch(() => {
+        // 启动器图标提取失败时保留字母占位
+      });
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

@@ -6,9 +6,30 @@ const path = require('path');
 const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const { listFiles } = require('../sys/fsutil');
+const { SpeedMeter } = require('./speed');
 
 const fsp = fs.promises;
 const APP_ID = 'GameRsp';
+// 连接池要比并发上限大，否则多出来的并发会排队等 socket
+const MAX_SOCKETS = 32;
+// 小文件越多，单文件耗时里 HTTP 往返和开关文件占比越高，需要更多并发来填满带宽
+const transferAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: MAX_SOCKETS,
+  maxFreeSockets: MAX_SOCKETS,
+  keepAliveMsecs: 30000,
+});
+
+// 按平均文件大小选择并发路数：大文件靠少量长连接跑满带宽，小文件靠多路并发掩盖单文件开销
+function pickConcurrency(files, totalBytes) {
+  const envConcurrency = Number(process.env.GAMERSP_CONCURRENCY) || 0;
+  if (envConcurrency > 0) return Math.max(1, Math.min(MAX_SOCKETS, envConcurrency));
+  const average = totalBytes / Math.max(1, files.length);
+  if (average <= 512 * 1024) return 12;
+  if (average <= 2 * 1024 * 1024) return 10;
+  if (average <= 8 * 1024 * 1024) return 8;
+  return 4;
+}
 
 // 读取 Steam 的 appmanifest，随传输一起发给接收端，对方写入清单后 Steam 才能识别为已安装
 async function readSteamManifest(game) {
@@ -40,7 +61,7 @@ function requestJson({ host, port, path: reqPath, method = 'GET', body = null, t
       headers['Content-Length'] = payload.length;
     }
     const req = http.request(
-      { host, port, path: reqPath, method, headers, timeout },
+      { host, port, path: reqPath, method, headers, timeout, agent: transferAgent },
       (res) => {
         const chunks = [];
         res.on('data', (chunk) => chunks.push(chunk));
@@ -85,6 +106,7 @@ function uploadFile({ host, port, id, file, onBytes, signal }) {
         port,
         path: reqPath,
         method: 'PUT',
+        agent: transferAgent,
         headers: {
           'Content-Type': 'application/octet-stream',
           'Content-Length': file.size,
@@ -120,7 +142,7 @@ function uploadFile({ host, port, id, file, onBytes, signal }) {
     req.setTimeout(120000, () => req.destroy(new Error('上传超时')));
     req.on('error', reject);
 
-    const stream = fs.createReadStream(file.abs);
+    const stream = fs.createReadStream(file.abs, { highWaterMark: 1024 * 1024 });
     const counter = new Transform({
       transform(chunk, _encoding, callback) {
         onBytes(chunk.length);
@@ -176,6 +198,8 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
   if (!files.length) throw new Error('游戏目录为空，无法发送');
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
 
+  const concurrency = pickConcurrency(files, totalBytes);
+
   const created = await requestJson({
     host,
     port,
@@ -210,23 +234,32 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
   let bytesDone = Number(check.skippedBytes || 0);
   let filesDone = Number(check.skippedFiles || 0);
   let speed = 0;
-  let lastAt = Date.now();
-  let lastBytes = bytesDone;
+  let lastEmitAt = Date.now();
+  const meter = new SpeedMeter();
+  meter.reset(bytesDone);
 
   const emitProgress = (payload) => onProgress({ clientId: clientId || '', ...payload });
 
   const report = (status, force = false) => {
     const now = Date.now();
-    const elapsed = now - lastAt;
-    // 速度只在采样窗口内计算：每个小文件完成时也会强制上报，
-    // 若用毫秒级间隔计算速度会得到 0 或异常尖峰，导致界面速度/剩余时间闪烁
-    if (elapsed >= 280) {
-      const dt = Math.max(0.001, elapsed / 1000);
-      speed = Math.max(0, (bytesDone - lastBytes) / dt);
-      lastAt = now;
-      lastBytes = bytesDone;
+    const elapsed = now - lastEmitAt;
+    // 速度按 2.5 秒滑动窗口计算，固定 500ms 采样一次；
+    // 小文件完成时的强制上报只复用上次速度，不重新采样，避免尖峰和闪烁
+    if (elapsed >= 500) {
+      speed = meter.sample(bytesDone, now);
+      lastEmitAt = now;
+      emitProgress({
+        id,
+        status,
+        bytesDone,
+        totalBytes,
+        filesDone,
+        fileCount: files.length,
+        speed,
+      });
+      return;
     }
-    if (force || elapsed >= 280) {
+    if (force) {
       emitProgress({
         id,
         status,
@@ -243,7 +276,7 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
 
   try {
     const queue = missing.filter((item) => missingSet.has(item.rel));
-    await runPool(queue, 2, async (item) => {
+    await runPool(queue, concurrency, async (item) => {
       if (signal && signal.aborted) throw new Error('已取消');
       const file = byRel.get(item.rel);
       if (!file) return;
@@ -274,6 +307,7 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
           if (err.code === 'CANCELLED') throw err;
           bytesDone -= uploaded;
           uploaded = 0;
+          meter.reset(bytesDone);
           attempts += 1;
           if (attempts >= 2) throw err;
         }

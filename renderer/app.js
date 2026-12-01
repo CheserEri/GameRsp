@@ -46,6 +46,7 @@
     },
     transfers: { active: [], history: [] },
     discovered: [],
+    launcherIcons: {},
     peerTimer: null,
   };
 
@@ -110,7 +111,12 @@
 
   function formatSpeed(speed) {
     if (!speed || speed <= 0) return '—';
-    return `${formatBytes(speed)}/s`;
+    const mb = speed / (1024 * 1024);
+    if (mb >= 10) return `${Math.round(mb)} MB/s`;
+    if (mb >= 1) return `${mb.toFixed(1)} MB/s`;
+    const kb = speed / 1024;
+    if (kb >= 1) return `${Math.round(kb)} KB/s`;
+    return `${Math.round(speed)} B/s`;
   }
 
   function formatEta(item) {
@@ -191,6 +197,10 @@
     if (game.icon) {
       return `<div class="game-badge has-icon"><img src="${game.icon}" alt="" /></div>`;
     }
+    const launcherIcon = state.launcherIcons[game.launcher];
+    if (launcherIcon) {
+      return `<div class="game-badge has-icon"><img src="${launcherIcon}" alt="" /></div>`;
+    }
     if (game.launcher === 'custom') {
       return `<div class="game-badge custom">${icon('folder', 20)}</div>`;
     }
@@ -200,11 +210,12 @@
 
   /* ---------------- 侧边栏 ---------------- */
 
-  function sideItem({ view, filter, iconName, badge, label, count, active, dot }) {
+  function sideItem({ view, filter, iconName, badge, image, label, count, active, dot }) {
     const attrs = [`data-view="${view}"`];
     if (filter) attrs.push(`data-filter="${filter}"`);
     let leading = '';
     if (dot) leading = `<span class="dot${dot === 'online' ? ' online' : ''}"></span>`;
+    else if (image) leading = `<span class="side-icon side-icon-img"><img src="${image}" alt="" /></span>`;
     else if (badge)
       leading = `<span class="side-icon badge-${badge}">${
         badge === 'steam' ? 'S' : badge === 'epic' ? 'E' : '米'
@@ -271,6 +282,7 @@
           view: 'library',
           filter: 'steam',
           badge: 'steam',
+          image: state.launcherIcons.steam,
           label: 'Steam',
           count: launcherCount('steam'),
           active: state.view === 'library' && state.filter === 'steam',
@@ -279,6 +291,7 @@
           view: 'library',
           filter: 'epic',
           badge: 'epic',
+          image: state.launcherIcons.epic,
           label: 'Epic Games',
           count: launcherCount('epic'),
           active: state.view === 'library' && state.filter === 'epic',
@@ -287,6 +300,7 @@
           view: 'library',
           filter: 'mihoyo',
           badge: 'mihoyo',
+          image: state.launcherIcons.mihoyo,
           label: '米哈游',
           count: launcherCount('mihoyo'),
           active: state.view === 'library' && state.filter === 'mihoyo',
@@ -1066,6 +1080,15 @@
   document.getElementById('win-max').addEventListener('click', () => api.window.toggleMax());
   document.getElementById('win-close').addEventListener('click', () => api.window.close());
 
+  if (api.onLauncherIcons) {
+    api.onLauncherIcons((icons) => {
+      state.launcherIcons = icons || {};
+      if (!state.info || !state.settings) return;
+      renderSidebar();
+      if (state.view !== 'settings') renderView();
+    });
+  }
+
   if (api.onDiscovery) {
     api.onDiscovery((peers) => {
       state.discovered = Array.isArray(peers) ? peers : [];
@@ -1115,12 +1138,20 @@
       const [info, settings] = await Promise.all([api.getInfo(), api.getSettings()]);
       state.info = info;
       state.settings = settings;
+      state.launcherIcons = (info && info.launcherIcons) || {};
       state.peer.ip = settings.peerIp;
       if (api.getDiscovered) {
         try {
           state.discovered = (await api.getDiscovered()) || [];
         } catch {
           state.discovered = [];
+        }
+      }
+      if (api.getLauncherIcons) {
+        try {
+          state.launcherIcons = (await api.getLauncherIcons()) || state.launcherIcons;
+        } catch {
+          // 启动器图标稍后通过事件补齐
         }
       }
       maybeAutoSelectPeer();
