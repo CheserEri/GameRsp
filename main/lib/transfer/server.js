@@ -447,7 +447,8 @@ class TransferServer {
     });
 
     try {
-      // 直接写入目标文件：海量小文件时临时文件 + rename 会多一次元数据操作和杀软扫描
+      // 直接写入目标文件：海量小文件时临时文件 + rename 会多一次元数据操作和杀软扫描，
+      // 吞吐明显下降；完整性由发送端的大小校验保证，失败时删除半成品
       await pipeline(req, counter, fs.createWriteStream(abs, { highWaterMark: 1024 * 1024 }));
       session.filesDone += 1;
       this.touch(session);
