@@ -1090,6 +1090,83 @@ svg {
   flex: 1;
 }
 
+/* 任意页面都能看到正在进行的传输（接收端默认停在本机页时也能看到进度） */
+.transfer-strip {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  width: 320px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+  cursor: pointer;
+  z-index: 90;
+}
+
+.transfer-strip[hidden] {
+  display: none;
+}
+
+.strip-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: #eef4ff;
+  color: var(--blue);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.strip-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.strip-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.strip-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.strip-pct {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.strip-bar {
+  height: 5px;
+  border-radius: 4px;
+  background: #eef1f5;
+  overflow: hidden;
+  margin-top: 7px;
+}
+
+.strip-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #6ea0ff, #2f6bff);
+  transition: width 0.25s ease;
+}
+
 .history-row {
   display: flex;
   align-items: center;

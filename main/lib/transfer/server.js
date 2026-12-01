@@ -156,12 +156,17 @@ class TransferServer {
       session._lastSampleAt = now;
       session._lastSampleBytes = session.bytesDone;
     }
-    if (force || now - session._lastSampleAt >= 400) {
-      const dt = Math.max(0.001, (now - session._lastSampleAt) / 1000);
+    const elapsed = now - session._lastSampleAt;
+    // 速度只在 400ms 采样窗口内计算；单文件完成时的强制上报沿用上次速度，
+    // 避免毫秒级间隔算出 0 或尖峰，造成接收端速度/剩余时间反复闪烁
+    if (elapsed >= 400) {
+      const dt = Math.max(0.001, elapsed / 1000);
       const delta = Math.max(0, session.bytesDone - session._lastSampleBytes);
       session.speed = delta / dt;
       session._lastSampleAt = now;
       session._lastSampleBytes = session.bytesDone;
+    }
+    if (force || elapsed >= 400) {
       this.onEvent(this.toDto(session));
     }
   }
@@ -408,7 +413,7 @@ class TransferServer {
       await pipeline(req, counter, fs.createWriteStream(partPath));
       await fsp.rename(partPath, abs);
       session.filesDone += 1;
-      this.touch(session, true);
+      this.touch(session);
       return sendJson(res, 200, { ok: true, rel });
     } catch (err) {
       // 本次上传失败的字节没有落盘，回退进度，避免重试后接收端进度虚高

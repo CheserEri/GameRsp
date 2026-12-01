@@ -193,11 +193,16 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
 
   const report = (status, force = false) => {
     const now = Date.now();
-    if (force || now - lastAt >= 280) {
-      const dt = Math.max(0.001, (now - lastAt) / 1000);
+    const elapsed = now - lastAt;
+    // 速度只在采样窗口内计算：每个小文件完成时也会强制上报，
+    // 若用毫秒级间隔计算速度会得到 0 或异常尖峰，导致界面速度/剩余时间闪烁
+    if (elapsed >= 280) {
+      const dt = Math.max(0.001, elapsed / 1000);
       speed = Math.max(0, (bytesDone - lastBytes) / dt);
       lastAt = now;
       lastBytes = bytesDone;
+    }
+    if (force || elapsed >= 280) {
       emitProgress({
         id,
         status,
@@ -237,7 +242,7 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
             },
           });
           filesDone += 1;
-          report('active', true);
+          report('active');
           return;
         } catch (err) {
           if (signal && signal.aborted) throw err;
