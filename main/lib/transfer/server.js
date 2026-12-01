@@ -58,6 +58,16 @@ function normalizePeer(remote) {
   return remote.replace(/^::ffff:/, '');
 }
 
+// 只接受来自发送端、结构正确且体积受限的 Steam 清单
+function normalizeSteamManifest(value, launcher) {
+  if (launcher !== 'steam' || !value || typeof value.text !== 'string') return null;
+  const appId = String(value.appId || '').trim();
+  if (!/^\d{1,12}$/.test(appId)) return null;
+  if (value.text.length > 64 * 1024) return null;
+  if (!new RegExp(`"appid"\\s+"${appId}"`).test(value.text)) return null;
+  return { appId, text: value.text };
+}
+
 class TransferServer {
   constructor({ getSettings, onEvent, onFinished }) {
     this.getSettings = getSettings;
@@ -326,6 +336,7 @@ class TransferServer {
       launcher,
       sourcePath: String(body.sourcePath || ''),
       sourceDevice: String(body.sourceDevice || ''),
+      steamManifest: normalizeSteamManifest(body.steamManifest, launcher),
       peer: normalizePeer(req.socket.remoteAddress),
       destPath,
       totalBytes: Number(body.totalBytes || 0),
@@ -440,6 +451,33 @@ class TransferServer {
     }
   }
 
+  // 把发送端带来的 appmanifest 写入本机 Steam 库，Steam 重新扫描后即可识别为已安装
+  async writeSteamManifest(session) {
+    const manifest = session.steamManifest;
+    if (!manifest) return;
+    const commonDir = path.dirname(session.destPath);
+    const steamapps = path.dirname(commonDir);
+    if (path.basename(commonDir).toLowerCase() !== 'common') return;
+    if (path.basename(steamapps).toLowerCase() !== 'steamapps') return;
+    const installDir = path.basename(session.destPath);
+    let text = manifest.text;
+    text = text.replace(
+      /("installdir"\s*)"[^"]*"/i,
+      (_match, prefix) => `${prefix}"${installDir.replace(/"/g, '')}"`
+    );
+    text = text.replace(
+      /("SizeOnDisk"\s*)"[^"]*"/i,
+      `$1"${Math.max(0, Number(session.totalBytes) || 0)}"`
+    );
+    text = text.replace(/("StateFlags"\s*)"?[^"\r\n]*"?/i, '$1"4"');
+    text = text.replace(/^\s*"LastOwner"\s*"[^"]*"\s*\r?\n/gim, '');
+    text = text.replace(/("StagingPath"\s*)"[^"]*"/i, '$1""');
+    const file = path.join(steamapps, `appmanifest_${manifest.appId}.acf`);
+    const tmp = `${file}.gamersp-tmp`;
+    await fsp.writeFile(tmp, text, 'utf8');
+    await fsp.rename(tmp, file);
+  }
+
   async completeTransfer(req, res, session) {
     // 已取消/失败的会话不能被收尾请求重新改写成完成
     if (session.status !== 'active') {
@@ -469,6 +507,11 @@ class TransferServer {
         JSON.stringify(manifest, null, 2),
         'utf8'
       );
+      try {
+        await this.writeSteamManifest(session);
+      } catch {
+        // 清单写入失败不影响传输结果，文件仍已完整落地
+      }
       this.finish(session, 'done');
       return sendJson(res, 200, { ok: true, destPath: session.destPath });
     } catch (err) {

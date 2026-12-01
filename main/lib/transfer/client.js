@@ -2,11 +2,34 @@
 
 const http = require('http');
 const fs = require('fs');
+const path = require('path');
 const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const { listFiles } = require('../sys/fsutil');
 
+const fsp = fs.promises;
 const APP_ID = 'GameRsp';
+
+// 读取 Steam 的 appmanifest，随传输一起发给接收端，对方写入清单后 Steam 才能识别为已安装
+async function readSteamManifest(game) {
+  if (!game || game.launcher !== 'steam' || !game.path) return null;
+  const appId = String(game.appId || (game.meta && game.meta.appId) || '').trim();
+  if (!/^\d{1,12}$/.test(appId)) return null;
+  const candidates = [];
+  if (game.meta && game.meta.manifestPath) candidates.push(String(game.meta.manifestPath));
+  candidates.push(path.join(path.dirname(path.dirname(game.path)), `appmanifest_${appId}.acf`));
+  for (const file of candidates) {
+    try {
+      const text = await fsp.readFile(file, 'utf8');
+      if (text.length > 64 * 1024) continue;
+      if (!new RegExp(`"appid"\\s+"${appId}"`).test(text)) continue;
+      return { appId, text };
+    } catch {
+      // 清单不存在时跳过
+    }
+  }
+  return null;
+}
 
 function requestJson({ host, port, path: reqPath, method = 'GET', body = null, timeout = 10000 }) {
   return new Promise((resolve, reject) => {
@@ -166,6 +189,7 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
       totalBytes,
       fileCount: files.length,
       sourceDevice: sourceDevice || '',
+      steamManifest: await readSteamManifest(game),
     },
     timeout: 15000,
   });
