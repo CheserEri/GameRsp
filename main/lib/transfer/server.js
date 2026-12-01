@@ -13,7 +13,7 @@ const {
   resolveInside,
   sanitizeFolderName,
 } = require('../sys/fsutil');
-const { findReceiveRoot } = require('../games');
+const { findReceiveRoot } = require('../games/receiveRoot');
 
 const PROTOCOL = 1;
 const APP_ID = 'GameRsp';
