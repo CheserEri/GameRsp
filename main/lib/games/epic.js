@@ -108,4 +108,4 @@ async function scan() {
   return [...games.values()];
 }
 
-module.exports = { scan };
+module.exports = { scan, readItems, readInstalledList };

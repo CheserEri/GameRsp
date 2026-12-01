@@ -79,4 +79,4 @@ async function scan() {
   return results;
 }
 
-module.exports = { scan };
+module.exports = { scan, readHypEntries };

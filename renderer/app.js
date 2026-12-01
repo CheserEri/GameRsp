@@ -627,7 +627,7 @@
             <button class="btn" data-action="pick-dir">选择</button>
           </div>
         </div>
-        <p class="hint">收到的游戏会保存在该目录下的独立文件夹中，并写入 .gamersp 迁移信息，便于后续导入启动器。</p>
+        <p class="hint">Steam / Epic / 米哈游 游戏会优先放进本机对应启动器的游戏目录（例如 Steam 库的 steamapps\\common）；未检测到对应启动器或目录不可写时，才使用这里设置的目录。自定义路径始终使用该目录。</p>
       </div>
       <div class="settings-actions">
         <button class="btn primary" data-action="save-settings">保存设置</button>

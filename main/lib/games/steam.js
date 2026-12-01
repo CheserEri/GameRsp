@@ -115,4 +115,4 @@ async function scan() {
   return [...games.values()];
 }
 
-module.exports = { scan };
+module.exports = { scan, findSteamRoot, readLibraryPaths };

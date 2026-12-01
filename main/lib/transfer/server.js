@@ -13,6 +13,7 @@ const {
   resolveInside,
   sanitizeFolderName,
 } = require('../sys/fsutil');
+const { findReceiveRoot } = require('../games');
 
 const PROTOCOL = 1;
 const APP_ID = 'GameRsp';
@@ -257,15 +258,36 @@ class TransferServer {
     const name = String(body.name || '').trim();
     if (!name) return sendJson(res, 400, { error: '缺少游戏名称' });
 
-    const receiveDir = settings.receiveDir;
-    try {
-      await fsp.mkdir(receiveDir, { recursive: true });
-    } catch (err) {
-      return sendJson(res, 500, { error: `接收目录不可用: ${err.message}` });
-    }
+    // 优先落到本机对应启动器的游戏目录（Steam 库的 steamapps/common 等），
+    // 没装对应启动器或目录不可写时，回落到设置里的接收目录
+    const launcher = String(body.launcher || 'custom');
+    const launcherRoot = await findReceiveRoot(launcher);
+    const roots = [];
+    if (launcherRoot) roots.push(launcherRoot);
+    const fallbackDir = String(settings.receiveDir || '');
+    const duplicated = roots.some(
+      (root) => path.resolve(root).toLowerCase() === path.resolve(fallbackDir || '.').toLowerCase()
+    );
+    if (fallbackDir && !duplicated) roots.push(fallbackDir);
 
-    const destPath = this.resolveTargetDir(receiveDir, name);
-    await fsp.mkdir(destPath, { recursive: true });
+    let destPath = '';
+    let lastError = null;
+    for (const root of roots) {
+      try {
+        await fsp.mkdir(root, { recursive: true });
+        const target = this.resolveTargetDir(root, name);
+        await fsp.mkdir(target, { recursive: true });
+        destPath = target;
+        break;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    if (!destPath) {
+      return sendJson(res, 500, {
+        error: `接收目录不可用: ${lastError ? lastError.message : '未配置接收目录'}`,
+      });
+    }
 
     // 先落一个会话标记，应用中途退出后再次发送仍能复用同一目录续传
     try {
@@ -296,7 +318,7 @@ class TransferServer {
       direction: 'receive',
       clientId: String(body.clientId || ''),
       name,
-      launcher: String(body.launcher || 'custom'),
+      launcher,
       sourcePath: String(body.sourcePath || ''),
       sourceDevice: String(body.sourceDevice || ''),
       peer: normalizePeer(req.socket.remoteAddress),
