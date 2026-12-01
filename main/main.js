@@ -12,7 +12,7 @@ const { TransferServer } = require('./lib/transfer/server');
 const { ping, sendGame } = require('./lib/transfer/client');
 const { History } = require('./lib/history');
 
-const APP_VERSION = '0.1.1';
+const APP_VERSION = '0.1.2';
 
 let win = null;
 let settings = null;

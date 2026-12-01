@@ -4,6 +4,7 @@ const path = require('path');
 const steam = require('./steam');
 const epic = require('./epic');
 const mihoyo = require('./mihoyo');
+const { attachIcons } = require('./icons');
 const { exists, measureDir } = require('../sys/fsutil');
 
 const LAUNCHER_RANK = { steam: 0, epic: 1, mihoyo: 2, custom: 3 };
@@ -65,6 +66,11 @@ async function scanAll(settings) {
     if (rank !== 0) return rank;
     return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
   });
+  try {
+    await attachIcons(games);
+  } catch {
+    // 图标提取失败时保留启动器色块占位
+  }
   return { games, errors };
 }
 

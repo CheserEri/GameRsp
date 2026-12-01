@@ -185,6 +185,9 @@
   }
 
   function badgeHtml(game) {
+    if (game.icon) {
+      return `<div class="game-badge has-icon"><img src="${game.icon}" alt="" /></div>`;
+    }
     if (game.launcher === 'custom') {
       return `<div class="game-badge custom">${icon('folder', 20)}</div>`;
     }
@@ -484,7 +487,7 @@
   function transferCard(item) {
     const percent = percentOf(item);
     const peerText = item.direction === 'send' ? `发送到 ${item.peer || '目标设备'}` : `来自 ${item.peer || '局域网设备'}`;
-    return `<div class="transfer-card">
+    return `<div class="transfer-card" data-tid="${esc(item.id)}">
       <div class="transfer-top">
         <span class="history-icon ${item.direction}">${icon(
       item.direction === 'send' ? 'upload' : 'download',
@@ -492,17 +495,35 @@
     )}</span>
         <span class="transfer-name">${esc(item.name)}</span>
         <span class="transfer-peer">${esc(peerText)}</span>
-        <span class="transfer-percent">${percent}%</span>
+        <span class="transfer-percent" data-field="percent">${percent}%</span>
       </div>
-      <div class="progress"><div class="progress-fill" style="width:${percent}%"></div></div>
+      <div class="progress"><div class="progress-fill" data-field="fill" style="width:${percent}%"></div></div>
       <div class="transfer-bottom">
-        <span>${formatBytes(item.bytesDone)} / ${formatBytes(item.totalBytes)}</span>
-        <span>${formatSpeed(item.speed)}</span>
-        <span>剩余 ${formatEta(item)}</span>
+        <span data-field="bytes">${formatBytes(item.bytesDone)} / ${formatBytes(item.totalBytes)}</span>
+        <span data-field="speed">${formatSpeed(item.speed)}</span>
+        <span data-field="eta">剩余 ${formatEta(item)}</span>
         <span class="spacer"></span>
         <button class="text-btn" data-action="cancel" data-id="${esc(item.id)}">取消</button>
       </div>
     </div>`;
+  }
+
+  // 进度事件只更新已有卡片的内容，避免整页重建导致的闪烁
+  function updateTransferCard(item) {
+    const card = viewEl.querySelector(`[data-tid="${item.id}"]`);
+    if (!card) return false;
+    const percent = percentOf(item);
+    const percentEl = card.querySelector('[data-field="percent"]');
+    if (percentEl) percentEl.textContent = `${percent}%`;
+    const fill = card.querySelector('[data-field="fill"]');
+    if (fill) fill.style.width = `${percent}%`;
+    const bytes = card.querySelector('[data-field="bytes"]');
+    if (bytes) bytes.textContent = `${formatBytes(item.bytesDone)} / ${formatBytes(item.totalBytes)}`;
+    const speed = card.querySelector('[data-field="speed"]');
+    if (speed) speed.textContent = formatSpeed(item.speed);
+    const eta = card.querySelector('[data-field="eta"]');
+    if (eta) eta.textContent = `剩余 ${formatEta(item)}`;
+    return true;
   }
 
   function historyRow(item) {
@@ -623,7 +644,7 @@
     else if (state.view === 'library') html = libraryView();
     else if (state.view === 'transfers') html = transfersView();
     else if (state.view === 'settings') html = settingsHtml();
-    viewEl.innerHTML = `<div class="page view-enter">${html}</div>`;
+    viewEl.innerHTML = `<div class="page">${html}</div>`;
   }
 
   function renderAll() {
@@ -697,7 +718,6 @@
     }
     toast(`已开始发送：${game.name}`);
     state.view = 'transfers';
-    renderAll();
     await pullTransfers();
   }
 
@@ -946,12 +966,16 @@
     if (!dto || !dto.id) return;
     const list = state.transfers.active;
     const index = list.findIndex((item) => item.id === dto.id);
-    if (index >= 0) list[index] = { ...list[index], ...dto };
-    else list.unshift(dto);
-    renderSidebar();
-    if (state.view === 'transfers') renderView();
-    else if ((state.view === 'device' || state.view === 'local') && dto.direction !== 'send') {
-      // 接收任务在设备页不打断操作，仅更新侧栏计数
+    const entry = index >= 0 ? { ...list[index], ...dto } : dto;
+    if (index >= 0) list[index] = entry;
+    else list.unshift(entry);
+
+    // 进度更新不重建侧栏，只有新任务增加时才刷新计数
+    if (index < 0) renderSidebar();
+
+    if (state.view === 'transfers') {
+      if (index >= 0 && updateTransferCard(entry)) return;
+      renderView();
     }
   });
 

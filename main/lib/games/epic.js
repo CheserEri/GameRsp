@@ -74,6 +74,7 @@ async function scan() {
         catalogItemId: item.CatalogItemId || '',
         completeVersion: item.CompleteVersion || '',
         appVersion: installedEntry ? installedEntry.AppVersion : item.AppVersionString || '',
+        launchExecutable: item.LaunchExecutable || '',
         stagingLocation: item.StagingLocation || '',
         manifestPath: item.CompleteManifestPath || '',
         itemFile: item.__itemFile,
