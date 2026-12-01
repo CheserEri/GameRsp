@@ -3,6 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { app } = require('electron');
 
 const FILE_NAME = 'settings.json';
@@ -17,8 +18,10 @@ function defaultReceiveDir() {
 
 function defaults() {
   return {
+    deviceId: crypto.randomUUID(),
     deviceName: os.hostname() || '本机',
-    peerIp: '192.168.31.103',
+    peerIp: '',
+    peerPort: 24800,
     port: 24800,
     activePort: 24800,
     receiveEnabled: true,
@@ -31,6 +34,10 @@ class Settings {
   constructor() {
     this.file = path.join(app.getPath('userData'), FILE_NAME);
     this.data = this.load();
+    if (!this.data.deviceId) {
+      this.data.deviceId = crypto.randomUUID();
+      this.save();
+    }
   }
 
   load() {

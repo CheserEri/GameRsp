@@ -11,12 +11,14 @@ const { scanAll } = require('./lib/games');
 const { TransferServer } = require('./lib/transfer/server');
 const { ping, sendGame } = require('./lib/transfer/client');
 const { History } = require('./lib/history');
+const { Discovery } = require('./lib/discovery');
 
 const APP_VERSION = '0.1.2';
 
 let win = null;
 let settings = null;
 let server = null;
+let discovery = null;
 let history = null;
 let serverError = '';
 let scanCache = { at: 0, data: null };
@@ -130,6 +132,7 @@ function registerIpc() {
     localIps: localIps(),
     port: server ? server.port : 0,
     peerIp: settings.get().peerIp,
+    peerPort: settings.get().peerPort,
     receiveEnabled: Boolean(settings.get().receiveEnabled),
     receiveDir: settings.get().receiveDir,
     platform: process.platform,
@@ -147,7 +150,7 @@ function registerIpc() {
   ipcMain.handle('settings:save', async (_event, patch = {}) => {
     const before = settings.get().port;
     const next = {};
-    for (const key of ['deviceName', 'peerIp', 'port', 'receiveEnabled', 'receiveDir']) {
+    for (const key of ['deviceName', 'peerIp', 'peerPort', 'port', 'receiveEnabled', 'receiveDir']) {
       if (patch[key] !== undefined) next[key] = patch[key];
     }
     if (next.deviceName !== undefined) next.deviceName = String(next.deviceName).trim() || os.hostname();
@@ -158,6 +161,13 @@ function registerIpc() {
         return { ok: false, error: '端口需在 1024-65535 之间' };
       }
       next.port = port;
+    }
+    if (next.peerPort !== undefined) {
+      const peerPort = Number(next.peerPort);
+      if (!Number.isInteger(peerPort) || peerPort < 1024 || peerPort > 65535) {
+        return { ok: false, error: '目标端口需在 1024-65535 之间' };
+      }
+      next.peerPort = peerPort;
     }
     if (next.receiveDir !== undefined) {
       try {
@@ -179,11 +189,14 @@ function registerIpc() {
         return { ok: false, error: err.message };
       }
     }
+    if (discovery) discovery.announce('announce');
     return {
       ok: true,
       settings: { ...settings.get(), activePort: server ? server.port : 0, localIps: localIps() },
     };
   });
+
+  ipcMain.handle('discovery:list', () => (discovery ? discovery.list() : []));
 
   ipcMain.handle('games:scan', async (_event, force = false) => {
     const data = await getGames(Boolean(force));
@@ -413,6 +426,17 @@ if (!gotLock && !isShot) {
       console.error('传输服务启动失败:', err);
     }
 
+    discovery = new Discovery({
+      getSettings: () => settings.get(),
+      getPort: () => (server ? server.port : 0),
+    });
+    discovery.on('update', (peers) => broadcast('discovery:update', peers));
+    try {
+      await discovery.start();
+    } catch (err) {
+      console.error('设备发现服务启动失败:', err);
+    }
+
     registerIpc();
     createWindow();
 
@@ -426,6 +450,7 @@ if (!gotLock && !isShot) {
   });
 
   app.on('before-quit', () => {
+    if (discovery) discovery.stop();
     if (server) server.stop().catch(() => {});
   });
 }

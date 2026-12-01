@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('gamersp', {
   addCustomGame: (payload) => ipcRenderer.invoke('games:addCustom', payload),
   removeCustomGame: (id) => ipcRenderer.invoke('games:removeCustom', id),
   pickFolder: (options) => ipcRenderer.invoke('dialog:pickFolder', options),
+  getDiscovered: () => ipcRenderer.invoke('discovery:list'),
+  onDiscovery: (callback) => subscribe('discovery:update', callback),
   pingPeer: (ip, port) => ipcRenderer.invoke('peer:ping', { ip, port }),
   sendGame: (payload) => ipcRenderer.invoke('transfer:send', payload),
   cancelTransfer: (id) => ipcRenderer.invoke('transfer:cancel', { id }),

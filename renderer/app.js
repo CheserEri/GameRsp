@@ -45,6 +45,7 @@
       error: '',
     },
     transfers: { active: [], history: [] },
+    discovered: [],
     peerTimer: null,
   };
 
@@ -68,6 +69,7 @@
     more:
       '<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    check: '<path d="M20 6L9 17l-5-5"/>',
     link:
       '<path d="M10 13a5 5 0 0 0 7.1 0l2-2a5 5 0 0 0-7.1-7.1l-1 1"/><path d="M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20.1l1-1"/>',
     wifi:
@@ -142,7 +144,7 @@
   }
 
   function peerPort() {
-    return Number(state.settings?.port || 24800);
+    return Number(state.settings?.peerPort || 24800);
   }
 
   function localIp() {
@@ -152,6 +154,7 @@
 
   function peerTitle() {
     if (state.peer.online && state.peer.deviceName) return state.peer.deviceName;
+    if (!state.settings.peerIp) return '未选择设备';
     return state.peer.checking ? '正在连接…' : '目标设备';
   }
 
@@ -217,6 +220,21 @@
   function renderSidebar() {
     const activeCount = state.transfers.active.length;
     const peer = state.peer;
+    const discoveredHtml = state.discovered.length
+      ? state.discovered
+          .map((item) => {
+            const selected =
+              item.ip === state.settings.peerIp && Number(item.port) === peerPort();
+            return `<button class="side-item" data-peer-id="${esc(item.id)}" title="${esc(
+              `${item.ip}:${item.port}`
+            )}">
+              <span class="dot online"></span>
+              <span class="side-label">${esc(item.name || item.ip)}</span>
+              ${selected ? `<span class="side-check">${icon('check', 14, 2.2)}</span>` : ''}
+            </button>`;
+          })
+          .join('')
+      : '<div class="side-empty">正在搜索同一局域网的设备…</div>';
     sidebarEl.innerHTML = `
       <div class="side-group">
         <div class="side-title">我的设备</div>
@@ -230,10 +248,14 @@
         ${sideItem({
           view: 'device',
           iconName: 'monitor',
-          label: peer.online && peer.deviceName ? peer.deviceName : '目标设备',
+          label: '目标设备',
           active: state.view === 'device',
           dot: peer.online ? 'online' : 'offline',
         })}
+      </div>
+      <div class="side-group">
+        <div class="side-title">局域网设备</div>
+        ${discoveredHtml}
       </div>
       <div class="side-group">
         <div class="side-title">游戏库</div>
@@ -389,12 +411,12 @@
       <div class="hero-link">
         <div class="hero-line"></div>
         <div class="hero-link-text">局域网直连</div>
-        <div class="hero-link-sub">${esc(state.settings.peerIp)} · ${effectivePort()}</div>
+        <div class="hero-link-sub">${esc(state.settings.peerIp || '等待选择设备')} · ${peerPort()}</div>
       </div>
       <div class="hero-node">
         <div class="node-icon">${icon('monitor', 21)}</div>
         <div class="node-name">${esc(peerTitle())}</div>
-        <div class="node-ip">${esc(state.settings.peerIp)}</div>
+        <div class="node-ip">${esc(state.settings.peerIp || '未连接')}</div>
         <div class="node-tag${state.peer.online ? '' : ' idle'}">
           <span class="dot${state.peer.online ? ' online' : ''}" style="width:5px;height:5px;box-shadow:none"></span>
           ${esc(peerTag)}
@@ -416,6 +438,9 @@
         )}:${effectivePort()}</strong> 向本机发送游戏</div><button class="banner-btn" data-action="open-receive">打开接收目录</button></div>`;
       }
       return `<div class="banner warn">${icon('alert')}<div class="banner-text"><strong>接收模式已关闭</strong> · 其他设备暂时无法向本机发送游戏</div><button class="banner-btn" data-action="toggle-receive">开启接收</button></div>`;
+    }
+    if (!state.settings.peerIp) {
+      return `<div class="banner warn">${icon('wifi')}<div class="banner-text"><strong>还没有选择目标设备</strong> · 从左侧“局域网设备”里选择一台，或到设置中手动填写 IP</div><button class="banner-btn" data-action="go-settings">去设置</button></div>`;
     }
     if (state.peer.checking) {
       return `<div class="banner">${icon('link')}<div class="banner-text">正在探测目标设备…</div></div>`;
@@ -604,15 +629,21 @@
         <div class="panel-title">连接</div>
         <div class="form-row">
           <label>目标 IP</label>
-          <input class="input" id="set-ip" value="${esc(s.peerIp)}" placeholder="192.168.31.103" />
+          <input class="input" id="set-ip" value="${esc(s.peerIp)}" placeholder="从左侧设备列表选择，或手动输入对端 IP" />
         </div>
         <div class="form-row">
-          <label>端口</label>
+          <label>本机端口</label>
           <input class="input" id="set-port" type="number" min="1024" max="65535" value="${esc(
             s.port
           )}" />
         </div>
-        <p class="hint">目标电脑的 GameRsp 需要使用相同端口。首次启动如弹出 Windows 防火墙提示，请允许“专用网络”访问；端口被占用时会自动顺延，可在“本机地址”中查看实际监听端口。</p>
+        <div class="form-row">
+          <label>目标端口</label>
+          <input class="input" id="set-peer-port" type="number" min="1024" max="65535" value="${esc(
+            s.peerPort || 24800
+          )}" />
+        </div>
+        <p class="hint">左侧会自动发现同一局域网的 GameRsp 设备，也可以手动填写。首次启动如弹出 Windows 防火墙提示，请允许“专用网络”访问（TCP 24800 与 UDP 24801）。端口被占用时会自动顺延，可在“本机地址”中查看实际监听端口。</p>
       </div>
       <div class="panel">
         <div class="panel-title">接收</div>
@@ -656,6 +687,15 @@
 
   async function checkPeer(silent = false) {
     if (!state.settings || !state.info) return;
+    if (!state.settings.peerIp) {
+      state.peer.online = false;
+      state.peer.deviceName = '';
+      state.peer.error = '';
+      state.peer.checking = false;
+      renderSidebar();
+      if (state.view === 'device' || state.view === 'local') renderView();
+      return;
+    }
     const before = {
       online: state.peer.online,
       deviceName: state.peer.deviceName,
@@ -758,6 +798,7 @@
     const name = document.getElementById('set-name');
     const ip = document.getElementById('set-ip');
     const port = document.getElementById('set-port');
+    const peerPortInput = document.getElementById('set-peer-port');
     const dir = document.getElementById('set-dir');
     const receiveSwitch = document.querySelector('[data-action="toggle-setting-receive"]');
     if (!name || !ip || !port || !dir || !receiveSwitch) return;
@@ -766,6 +807,7 @@
       deviceName: name.value.trim(),
       peerIp: ip.value.trim(),
       port: Number(port.value),
+      peerPort: peerPortInput ? Number(peerPortInput.value) : undefined,
       receiveEnabled: receiveSwitch.classList.contains('on'),
       receiveDir: dir.value.trim(),
     });
@@ -853,6 +895,34 @@
       toast('已移除自定义路径');
       await refreshGames(true);
     });
+  }
+
+  async function selectPeer(peerId) {
+    const peer = state.discovered.find((item) => item.id === peerId);
+    if (!peer) return;
+    state.settings.peerIp = peer.ip;
+    state.settings.peerPort = peer.port;
+    const result = await api.saveSettings({ peerIp: peer.ip, peerPort: peer.port });
+    if (result.ok) state.settings = { ...state.settings, ...result.settings };
+    toast(`已选择设备：${peer.name || peer.ip}`);
+    state.view = 'device';
+    renderAll();
+    checkPeer(true);
+  }
+
+  function maybeAutoSelectPeer() {
+    if (!state.settings || state.settings.peerIp) return;
+    if (state.discovered.length !== 1) return;
+    const peer = state.discovered[0];
+    state.settings.peerIp = peer.ip;
+    state.settings.peerPort = peer.port;
+    api
+      .saveSettings({ peerIp: peer.ip, peerPort: peer.port })
+      .then((result) => {
+        if (result && result.ok) state.settings = { ...state.settings, ...result.settings };
+      })
+      .catch(() => {});
+    checkPeer(true);
   }
 
   function navigate(view, filter) {
@@ -950,6 +1020,11 @@
   });
 
   sidebarEl.addEventListener('click', (event) => {
+    const peerButton = event.target.closest('[data-peer-id]');
+    if (peerButton) {
+      selectPeer(peerButton.dataset.peerId);
+      return;
+    }
     const button = event.target.closest('[data-view]');
     if (!button) return;
     navigate(button.dataset.view, button.dataset.filter);
@@ -961,6 +1036,16 @@
   document.getElementById('win-min').addEventListener('click', () => api.window.minimize());
   document.getElementById('win-max').addEventListener('click', () => api.window.toggleMax());
   document.getElementById('win-close').addEventListener('click', () => api.window.close());
+
+  if (api.onDiscovery) {
+    api.onDiscovery((peers) => {
+      state.discovered = Array.isArray(peers) ? peers : [];
+      if (!state.settings) return;
+      maybeAutoSelectPeer();
+      renderSidebar();
+      if (state.view === 'device' || state.view === 'local') renderView();
+    });
+  }
 
   api.onTransfer((dto) => {
     if (!dto || !dto.id) return;
@@ -1000,6 +1085,14 @@
       state.info = info;
       state.settings = settings;
       state.peer.ip = settings.peerIp;
+      if (api.getDiscovered) {
+        try {
+          state.discovered = (await api.getDiscovered()) || [];
+        } catch {
+          state.discovered = [];
+        }
+      }
+      maybeAutoSelectPeer();
 
       const queryView = params.get('view');
       if (queryView && ['device', 'local', 'library', 'transfers', 'settings'].includes(queryView)) {

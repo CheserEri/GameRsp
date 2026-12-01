@@ -180,6 +180,13 @@ svg {
   letter-spacing: 0.3px;
 }
 
+.side-empty {
+  padding: 5px 10px 8px;
+  font-size: 11.5px;
+  color: var(--faint);
+  line-height: 1.6;
+}
+
 .side-item {
   position: relative;
   width: 100%;
@@ -277,6 +284,13 @@ svg {
   font-size: 11px;
   color: var(--sub);
   font-weight: 500;
+}
+
+.side-check {
+  margin-left: auto;
+  color: var(--blue);
+  display: inline-flex;
+  align-items: center;
 }
 
 .side-item.active .side-count {

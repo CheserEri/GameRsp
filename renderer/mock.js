@@ -7,8 +7,10 @@
 
   const GB = 1024 * 1024 * 1024;
   let settings = {
+    deviceId: 'mock-device',
     deviceName: 'Nayuta',
     peerIp: '192.168.31.103',
+    peerPort: 24800,
     port: 24800,
     activePort: 24800,
     receiveEnabled: true,
@@ -150,6 +152,17 @@
     addCustomGame: async () => ({ ok: false, error: '浏览器预览不支持添加目录' }),
     removeCustomGame: async () => ({ ok: false, error: '浏览器预览不支持移除目录' }),
     pickFolder: async () => ({ ok: false, canceled: true }),
+    getDiscovered: async () => [
+      {
+        id: 'mock-peer',
+        name: 'WORKSTATION',
+        ip: '192.168.31.103',
+        port: 24800,
+        receiveEnabled: true,
+        lastSeen: Date.now(),
+      },
+    ],
+    onDiscovery: () => () => {},
     pingPeer: async () => ({
       ok: true,
       peer: { app: 'GameRsp', deviceName: 'WORKSTATION', port: 24800, receiveEnabled: true },
