@@ -39,10 +39,13 @@ async function readLibraryPaths(steamRoot) {
     try {
       const text = await fsp.readFile(file, 'utf8');
       const parsed = parseVdf(text);
-      const folders = parsed.libraryfolders || {};
+      // 新版是 "libraryfolders" + 子对象，旧版是 "LibraryFolders" + 数字到路径的直接键值
+      const folders = parsed.libraryfolders || parsed.LibraryFolders || {};
       for (const value of Object.values(folders)) {
         if (value && typeof value === 'object' && typeof value.path === 'string') {
           libraries.add(path.resolve(value.path));
+        } else if (typeof value === 'string' && /^[a-zA-Z]:[\\/]/.test(value)) {
+          libraries.add(path.resolve(value));
         }
       }
     } catch {

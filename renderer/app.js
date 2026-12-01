@@ -635,12 +635,25 @@
 
   async function checkPeer(silent = false) {
     if (!state.settings || !state.info) return;
+    const before = {
+      online: state.peer.online,
+      deviceName: state.peer.deviceName,
+      error: state.peer.error,
+      checking: state.peer.checking,
+    };
     if (!silent) state.peer.checking = true;
     const result = await api.pingPeer(state.settings.peerIp, peerPort());
     state.peer.online = Boolean(result.ok);
     state.peer.deviceName = result.ok ? result.peer.deviceName || '' : '';
     state.peer.error = result.ok ? '' : result.error || '';
     state.peer.checking = false;
+    // 后台轮询状态没变化时不重渲染，否则设备页每 6 秒会被重置滚动位置
+    const changed =
+      before.online !== state.peer.online ||
+      before.deviceName !== state.peer.deviceName ||
+      before.error !== state.peer.error ||
+      before.checking !== state.peer.checking;
+    if (silent && !changed) return;
     renderSidebar();
     if (state.view === 'device' || state.view === 'local') renderView();
   }

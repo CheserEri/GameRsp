@@ -90,6 +90,8 @@ class TransferServer {
           else res.destroy();
         });
       });
+      // 单个文件是一个长连接请求，超过 Node 默认 300s 会被强制中断，大文件必须关闭该限制
+      server.requestTimeout = 0;
       server.once('error', reject);
       server.listen(port, '0.0.0.0', () => {
         server.removeListener('error', reject);
@@ -100,8 +102,13 @@ class TransferServer {
 
   async stop() {
     if (!this.server) return;
-    await new Promise((resolve) => this.server.close(resolve));
+    const server = this.server;
     this.server = null;
+    await new Promise((resolve) => {
+      server.close(resolve);
+      // 换端口/退出时主动断开进行中的连接，避免 close 一直等待上传结束导致保存设置卡住
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    });
   }
 
   list() {
@@ -159,12 +166,28 @@ class TransferServer {
   }
 
   finish(session, status, error = '') {
+    // 同一个会话可能被多个并发上传的异常同时收尾，只有第一次生效，避免重复通知和状态互相覆盖
+    if (session.status !== 'active') return false;
     session.status = status;
     session.error = error;
     session.speed = 0;
     session.finishedAt = Date.now();
+    // 取消/失败后立即断开仍在写入的连接，否则取消后文件仍会被写完
+    if (status !== 'done') this.abortRequests(session);
     this.onEvent(this.toDto(session));
     this.onFinished(this.toDto(session));
+    return true;
+  }
+
+  abortRequests(session) {
+    for (const req of session.requests) {
+      try {
+        req.destroy();
+      } catch {
+        // 连接可能已经结束
+      }
+    }
+    session.requests.clear();
   }
 
   resolveTargetDir(root, name) {
@@ -287,6 +310,7 @@ class TransferServer {
       startedAt: Date.now(),
       finishedAt: 0,
       error: '',
+      requests: new Set(),
     };
     this.sessions.set(session.id, session);
     this.onEvent(this.toDto(session));
@@ -327,7 +351,11 @@ class TransferServer {
 
   async receiveFile(req, res, session, url) {
     if (session.status !== 'active') {
-      return sendJson(res, 409, { error: '当前任务不可写入' });
+      const cancelled = session.status === 'cancelled';
+      return sendJson(res, 409, {
+        error: cancelled ? '传输已被取消或已结束' : session.error || '当前任务已失败',
+        code: cancelled ? 'CANCELLED' : 'FAILED',
+      });
     }
     const rel = safeRelative(url.searchParams.get('rel'));
     if (!rel) return sendJson(res, 400, { error: '非法文件路径' });
@@ -337,10 +365,13 @@ class TransferServer {
     await fsp.mkdir(path.dirname(abs), { recursive: true });
     const partPath = `${abs}.gamersp-part`;
     let lastTouch = 0;
+    let received = 0;
     const server = this;
+    session.requests.add(req);
 
     const counter = new Transform({
       transform(chunk, _encoding, callback) {
+        received += chunk.length;
         session.bytesDone += chunk.length;
         const now = Date.now();
         if (now - lastTouch > 400) {
@@ -358,22 +389,39 @@ class TransferServer {
       this.touch(session, true);
       return sendJson(res, 200, { ok: true, rel });
     } catch (err) {
+      // 本次上传失败的字节没有落盘，回退进度，避免重试后接收端进度虚高
+      session.bytesDone = Math.max(0, session.bytesDone - received);
       try {
         await fsp.unlink(partPath);
       } catch {
         // 临时文件可能已不存在
       }
-      if (req.aborted) {
-        this.finish(session, 'cancelled', '对方中断了传输');
-      } else {
-        this.finish(session, 'failed', `写入失败: ${err.message}`);
+      if (session.status === 'active') {
+        if (req.destroyed) this.finish(session, 'cancelled', '对方中断了传输');
+        else this.finish(session, 'failed', `写入失败: ${err.message}`);
       }
-      if (!res.headersSent) return sendJson(res, 500, { error: err.message });
+      if (!res.headersSent && !res.destroyed) {
+        const cancelled = session.status === 'cancelled';
+        return sendJson(res, cancelled ? 409 : 500, {
+          error: cancelled ? '传输已被取消或已结束' : `写入失败: ${err.message}`,
+          code: cancelled ? 'CANCELLED' : 'FAILED',
+        });
+      }
       return res.destroy();
+    } finally {
+      session.requests.delete(req);
     }
   }
 
   async completeTransfer(req, res, session) {
+    // 已取消/失败的会话不能被收尾请求重新改写成完成
+    if (session.status !== 'active') {
+      const cancelled = session.status === 'cancelled';
+      return sendJson(res, 409, {
+        error: cancelled ? '传输已被取消或已结束' : session.error || '当前任务已失败',
+        code: cancelled ? 'CANCELLED' : 'FAILED',
+      });
+    }
     try {
       const metaDir = path.join(session.destPath, '.gamersp');
       await fsp.mkdir(metaDir, { recursive: true });

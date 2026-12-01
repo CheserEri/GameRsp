@@ -32,7 +32,10 @@ function requestJson({ host, port, path: reqPath, method = 'GET', body = null, t
           if (res.statusCode >= 200 && res.statusCode < 300) {
             resolve(json || {});
           } else {
-            reject(new Error((json && json.error) || `HTTP ${res.statusCode}`));
+            const error = new Error((json && json.error) || `HTTP ${res.statusCode}`);
+            error.code = (json && json.code) || '';
+            error.statusCode = res.statusCode;
+            reject(error);
           }
         });
       }
@@ -75,12 +78,18 @@ function uploadFile({ host, port, id, file, onBytes, signal }) {
             return;
           }
           let message = text;
+          let code = '';
           try {
-            message = JSON.parse(text).error || text;
+            const parsed = JSON.parse(text);
+            message = parsed.error || text;
+            code = parsed.code || '';
           } catch {
             // 保留原始文本
           }
-          reject(new Error(message || `HTTP ${res.statusCode}`));
+          const error = new Error(message || `HTTP ${res.statusCode}`);
+          error.code = code;
+          error.statusCode = res.statusCode;
+          reject(error);
         });
       }
     );
@@ -138,7 +147,7 @@ async function cancel(host, port, id) {
 
 async function sendGame({ host, port, game, sourceDevice, clientId, signal, onProgress }) {
   const peer = await ping(host, port);
-  if (!peer.receiveEnabled) throw new Error('对方未开启接收模式');
+  if (!peer.receiveEnabled) throw new Error('目标设备未开启接收模式');
 
   const files = await listFiles(game.path);
   if (!files.length) throw new Error('游戏目录为空，无法发送');
@@ -232,6 +241,8 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
           return;
         } catch (err) {
           if (signal && signal.aborted) throw err;
+          // 接收端已取消/结束，重试也不会成功
+          if (err.code === 'CANCELLED') throw err;
           bytesDone -= uploaded;
           uploaded = 0;
           attempts += 1;
@@ -260,7 +271,7 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
     });
     return { id, clientId: clientId || '', destPath: created.destPath, skippedFiles: check.skippedFiles || 0 };
   } catch (err) {
-    if (signal && signal.aborted) {
+    if ((signal && signal.aborted) || err.code === 'CANCELLED') {
       await cancel(host, port, id);
       emitProgress({
         id,
