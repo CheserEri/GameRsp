@@ -43,6 +43,8 @@ class History {
       status: dto.status,
       peer: dto.peer,
       destPath: dto.destPath || '',
+      path: dto.path || '',
+      appId: dto.appId || '',
       error: dto.error || '',
       startedAt: dto.startedAt || 0,
       finishedAt: dto.finishedAt || Date.now(),
@@ -52,6 +54,10 @@ class History {
     this.items.unshift(entry);
     if (this.items.length > MAX_ITEMS) this.items.length = MAX_ITEMS;
     this.save();
+  }
+
+  get(id) {
+    return this.items.find((item) => item.id === id) || null;
   }
 
   list() {

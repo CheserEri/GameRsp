@@ -18,6 +18,9 @@ const { SpeedMeter } = require('./speed');
 
 const PROTOCOL = 1;
 const APP_ID = 'GameRsp';
+// 接收端看门狗：超过该时长没有任何字节写入，判定链路已断，避免任务长时间挂起
+const STALL_TIMEOUT_MS = 90 * 1000;
+const WATCHDOG_INTERVAL_MS = 10 * 1000;
 
 function sendJson(res, code, payload) {
   const body = JSON.stringify(payload);
@@ -199,15 +202,37 @@ class TransferServer {
   finish(session, status, error = '') {
     // 同一个会话可能被多个并发上传的异常同时收尾，只有第一次生效，避免重复通知和状态互相覆盖
     if (session.status !== 'active') return false;
+    if (session.watchdog) {
+      clearInterval(session.watchdog);
+      session.watchdog = null;
+    }
     session.status = status;
     session.error = error;
     session.speed = 0;
     session.finishedAt = Date.now();
     // 取消/失败后立即断开仍在写入的连接，否则取消后文件仍会被写完
-    if (status !== 'done') this.abortRequests(session);
+    if (status !== 'done') {
+      // 失败/取消时只统计真正完成落盘的文件，避免重传字节让进度虚高
+      session.bytesDone = session.completedBytes || 0;
+      this.abortRequests(session);
+    }
     this.onEvent(this.toDto(session));
     this.onFinished(this.toDto(session));
     return true;
+  }
+
+  startWatchdog(session) {
+    const timer = setInterval(() => {
+      if (session.status !== 'active') return;
+      if (Date.now() - session.lastDataAt <= STALL_TIMEOUT_MS) return;
+      this.finish(
+        session,
+        'failed',
+        `接收停滞：${Math.round(STALL_TIMEOUT_MS / 1000)} 秒没有收到数据，可能是对端网络中断`
+      );
+    }, WATCHDOG_INTERVAL_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    session.watchdog = timer;
   }
 
   abortRequests(session) {
@@ -367,13 +392,19 @@ class TransferServer {
       requests: new Set(),
       speedMeter: new SpeedMeter(),
       dirs: new Set(),
+      lastDataAt: Date.now(),
+      completedBytes: 0,
+      watchdog: null,
     };
     this.sessions.set(session.id, session);
+    this.startWatchdog(session);
     this.onEvent(this.toDto(session));
     return sendJson(res, 200, { id: session.id, destPath });
   }
 
   async checkFiles(req, res, session) {
+    // 校验大量文件期间没有数据写入，先刷新时间避免被看门狗误判
+    session.lastDataAt = Date.now();
     const body = await readJson(req);
     const files = Array.isArray(body.files) ? body.files : [];
     const results = new Array(files.length);
@@ -420,7 +451,9 @@ class TransferServer {
       }
     }
     session.bytesDone = skippedBytes;
+    session.completedBytes = skippedBytes;
     session.filesDone = skippedFiles;
+    session.lastDataAt = Date.now();
     if (session.speedMeter) session.speedMeter.reset(session.bytesDone);
     session.speed = 0;
     this.onEvent(this.toDto(session));
@@ -455,6 +488,7 @@ class TransferServer {
         received += chunk.length;
         session.bytesDone += chunk.length;
         const now = Date.now();
+        session.lastDataAt = now;
         if (now - lastTouch > 500) {
           lastTouch = now;
           server.touch(session);
@@ -467,13 +501,17 @@ class TransferServer {
       // 直接写入目标文件：海量小文件时临时文件 + rename 会多一次元数据操作和杀软扫描，
       // 吞吐明显下降；完整性由发送端的大小校验保证，失败时删除半成品
       await pipeline(req, counter, fs.createWriteStream(abs, { highWaterMark: 1024 * 1024 }));
+      session.completedBytes += received;
       session.filesDone += 1;
       this.touch(session);
       return sendJson(res, 200, { ok: true, rel });
     } catch (err) {
-      // 本次上传失败的字节没有落盘，回退进度，避免重试后接收端进度虚高
-      session.bytesDone = Math.max(0, session.bytesDone - received);
-      if (session.speedMeter) session.speedMeter.reset(session.bytesDone);
+      // 本次上传失败的字节没有落盘，回退进度，避免重试后接收端进度虚高；
+      // 会话已经失败/取消时进度已按落盘结果结算，不能再回退
+      if (session.status === 'active') {
+        session.bytesDone = Math.max(0, session.bytesDone - received);
+        if (session.speedMeter) session.speedMeter.reset(session.bytesDone);
+      }
       try {
         await fsp.unlink(abs);
       } catch {
@@ -614,7 +652,16 @@ class TransferServer {
 
   async cancelTransfer(req, res, session) {
     if (session.status === 'active') {
-      this.finish(session, 'cancelled', '对方取消了传输');
+      // 新版发送端会把真实失败原因带过来；旧版只有取消，没有请求体
+      let reason = '';
+      try {
+        const body = await readJson(req);
+        reason = String(body.reason || '').trim().slice(0, 200);
+      } catch {
+        reason = '';
+      }
+      if (reason) this.finish(session, 'failed', `发送端失败：${reason}`);
+      else this.finish(session, 'cancelled', '对方取消了传输');
     }
     return sendJson(res, 200, { ok: true });
   }

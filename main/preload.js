@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('gamersp', {
   onLauncherIcons: (callback) => subscribe('launcher:icons', callback),
   pingPeer: (ip, port) => ipcRenderer.invoke('peer:ping', { ip, port }),
   sendGame: (payload) => ipcRenderer.invoke('transfer:send', payload),
+  resumeTransfer: (id) => ipcRenderer.invoke('transfer:resume', { id }),
   cancelTransfer: (id) => ipcRenderer.invoke('transfer:cancel', { id }),
   listTransfers: () => ipcRenderer.invoke('transfer:list'),
   openPath: (target) => ipcRenderer.invoke('shell:openPath', target),

@@ -1257,6 +1257,13 @@ svg {
   text-overflow: ellipsis;
 }
 
+.history-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
 .history-hint {
   display: flex;
   align-items: center;

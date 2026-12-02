@@ -16,7 +16,7 @@ const { Discovery } = require('./lib/discovery');
 const { getLauncherIcons } = require('./lib/launchers');
 const mihoyo = require('./lib/games/mihoyo');
 
-const APP_VERSION = '0.1.5';
+const APP_VERSION = '0.1.6';
 
 let win = null;
 let settings = null;
@@ -80,6 +80,8 @@ function toSendDto(record) {
     finishedAt: record.finishedAt || 0,
     peer: record.peer || '',
     destPath: record.destPath || '',
+    path: record.path || '',
+    appId: record.appId || '',
     error: record.error || '',
   };
 }
@@ -120,6 +122,66 @@ function upsertSend(payload) {
     abortControllers.delete(key);
     broadcast('transfer:finished', toSendDto(record));
   }
+}
+
+function startSend({ game, ip, port }) {
+  if (!game || !game.path) return { ok: false, error: '游戏信息不完整' };
+  if (!ip || !Number.isInteger(port)) return { ok: false, error: '目标地址无效' };
+  if (!fs.existsSync(game.path)) return { ok: false, error: '游戏目录已不存在' };
+
+  const clientId = `s_${crypto.randomUUID()}`;
+  const controller = new AbortController();
+  abortControllers.set(clientId, controller);
+  const record = {
+    id: clientId,
+    direction: 'send',
+    name: game.name,
+    launcher: game.launcher,
+    path: game.path,
+    appId: game.appId || '',
+    bytesDone: 0,
+    totalBytes: game.sizeBytes || 0,
+    filesDone: 0,
+    fileCount: 0,
+    status: 'preparing',
+    speed: 0,
+    startedAt: Date.now(),
+    finishedAt: 0,
+    peer: ip,
+    destPath: '',
+    error: '',
+  };
+  sendTransfers.set(clientId, record);
+  broadcast('transfer:update', toSendDto(record));
+
+  sendGame({
+    host: ip,
+    port,
+    game,
+    sourceDevice: settings.get().deviceName,
+    clientId,
+    signal: controller.signal,
+    onProgress: (progress) => {
+      upsertSend({ ...progress, name: game.name, launcher: game.launcher, peer: ip });
+    },
+  }).catch((err) => {
+    if (!sendTransfers.has(clientId)) return;
+    upsertSend({
+      clientId,
+      name: game.name,
+      launcher: game.launcher,
+      peer: ip,
+      status: controller.signal.aborted ? 'cancelled' : 'failed',
+      error: err.message,
+      bytesDone: record.bytesDone,
+      totalBytes: record.totalBytes,
+      filesDone: record.filesDone,
+      fileCount: record.fileCount,
+      speed: 0,
+    });
+  });
+
+  return { ok: true, clientId };
 }
 
 async function getGames(force = false) {
@@ -258,64 +320,44 @@ function registerIpc() {
   });
 
   ipcMain.handle('transfer:send', async (_event, payload = {}) => {
-    const game = payload.game;
-    const ip = String(payload.ip || '').trim();
-    const port = Number(payload.port);
-    if (!game || !game.path) return { ok: false, error: '游戏信息不完整' };
-    if (!ip || !Number.isInteger(port)) return { ok: false, error: '目标地址无效' };
-    if (!fs.existsSync(game.path)) return { ok: false, error: '游戏目录已不存在' };
-
-    const clientId = `s_${crypto.randomUUID()}`;
-    const controller = new AbortController();
-    abortControllers.set(clientId, controller);
-    const record = {
-      id: clientId,
-      direction: 'send',
-      name: game.name,
-      launcher: game.launcher,
-      bytesDone: 0,
-      totalBytes: game.sizeBytes || 0,
-      filesDone: 0,
-      fileCount: 0,
-      status: 'preparing',
-      speed: 0,
-      startedAt: Date.now(),
-      finishedAt: 0,
-      peer: ip,
-      destPath: '',
-      error: '',
-    };
-    sendTransfers.set(clientId, record);
-    broadcast('transfer:update', toSendDto(record));
-
-    sendGame({
-      host: ip,
-      port,
-      game,
-      sourceDevice: settings.get().deviceName,
-      clientId,
-      signal: controller.signal,
-      onProgress: (progress) => {
-        upsertSend({ ...progress, name: game.name, launcher: game.launcher, peer: ip });
-      },
-    }).catch((err) => {
-      if (!sendTransfers.has(clientId)) return;
-      upsertSend({
-        clientId,
-        name: game.name,
-        launcher: game.launcher,
-        peer: ip,
-        status: controller.signal.aborted ? 'cancelled' : 'failed',
-        error: err.message,
-        bytesDone: record.bytesDone,
-        totalBytes: record.totalBytes,
-        filesDone: record.filesDone,
-        fileCount: record.fileCount,
-        speed: 0,
-      });
+    return startSend({
+      game: payload.game,
+      ip: String(payload.ip || '').trim(),
+      port: Number(payload.port),
     });
+  });
 
-    return { ok: true, clientId };
+  // 从历史记录重新发起同一款游戏，接收端会按文件大小跳过已完成部分
+  ipcMain.handle('transfer:resume', async (_event, payload = {}) => {
+    const entry = history ? history.get(String(payload.id || '')) : null;
+    if (!entry || entry.direction !== 'send') return { ok: false, error: '只能续传本机发送的任务' };
+
+    // 旧版历史没有记录源目录，按游戏名和启动器重新扫描定位一次
+    let game = entry.path
+      ? { name: entry.name, launcher: entry.launcher, path: entry.path, appId: entry.appId || '' }
+      : null;
+    if (!game) {
+      try {
+        const data = await getGames();
+        const match = (data.games || []).find(
+          (item) => item.name === entry.name && (!entry.launcher || item.launcher === entry.launcher)
+        );
+        if (match) game = match;
+      } catch {
+        // 扫描失败时按缺少源目录处理
+      }
+    }
+    if (!game || !game.path) return { ok: false, error: '找不到该游戏的源目录，无法续传' };
+    if (!fs.existsSync(game.path)) return { ok: false, error: '源游戏目录已不存在' };
+
+    const ip = String(entry.peer || settings.get().peerIp || '').trim();
+    if (!ip) return { ok: false, error: '该记录缺少目标设备地址' };
+    const port = Number(settings.get().peerPort) || 24800;
+    const busy = [...sendTransfers.values()].some(
+      (item) => item.path === game.path && item.peer === ip
+    );
+    if (busy) return { ok: false, error: '该游戏正在传输中' };
+    return startSend({ game, ip, port });
   });
 
   ipcMain.handle('transfer:cancel', (_event, payload = {}) => {

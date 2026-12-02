@@ -56,10 +56,28 @@
 
   const history = [
     {
+      id: 'h2',
+      direction: 'send',
+      name: '霍格沃茨之遗',
+      launcher: 'epic',
+      path: 'E:\\Games\\EpicLibrary\\HogwartsLegacy',
+      appId: 'fa4240e57a3c46b39f169041b7811293',
+      bytesDone: 61 * GB,
+      totalBytes: 76.7 * GB,
+      fileCount: 536,
+      status: 'failed',
+      peer: '192.168.31.103',
+      destPath: '',
+      error: 'read ECONNRESET',
+      startedAt: Date.now() - 7200000,
+      finishedAt: Date.now() - 3600000,
+    },
+    {
       id: 'h1',
       direction: 'send',
       name: '崩坏：星穹铁道',
       launcher: 'mihoyo',
+      path: 'D:\\MiHoYo\\miHoYo Launcher\\games\\Star Rail',
       bytesDone: 42 * GB,
       totalBytes: 42 * GB,
       fileCount: 0,
@@ -80,6 +98,8 @@
       direction: 'send',
       name: '霍格沃茨之遗',
       launcher: 'epic',
+      path: 'E:\\Games\\EpicLibrary\\HogwartsLegacy',
+      appId: 'fa4240e57a3c46b39f169041b7811293',
       bytesDone: 28.4 * GB,
       totalBytes: 76.7 * GB,
       filesDone: 812,
@@ -176,8 +196,37 @@
         direction: 'send',
         name: game.name,
         launcher: game.launcher,
+        path: game.path,
+        appId: game.appId || '',
         bytesDone: 0,
         totalBytes: game.sizeBytes || 1,
+        filesDone: 0,
+        fileCount: 120,
+        status: 'preparing',
+        speed: 0,
+        startedAt: Date.now(),
+        finishedAt: 0,
+        peer: settings.peerIp,
+        destPath: '',
+        error: '',
+      };
+      active.unshift(record);
+      emit({ ...record });
+      setTimeout(() => simulate(record), 300);
+      return { ok: true, clientId: record.id };
+    },
+    resumeTransfer: async (id) => {
+      const entry = history.find((item) => item.id === id);
+      if (!entry || !entry.path) return { ok: false, error: '该记录缺少源目录，无法续传' };
+      const record = {
+        id: `s_${Date.now()}`,
+        direction: 'send',
+        name: entry.name,
+        launcher: entry.launcher,
+        path: entry.path,
+        appId: entry.appId || '',
+        bytesDone: entry.bytesDone || 0,
+        totalBytes: entry.totalBytes || 1,
         filesDone: 0,
         fileCount: 120,
         status: 'preparing',

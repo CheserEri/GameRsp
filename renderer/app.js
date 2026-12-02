@@ -526,6 +526,7 @@
   function transferCard(item) {
     const percent = percentOf(item);
     const peerText = item.direction === 'send' ? `发送到 ${item.peer || '目标设备'}` : `来自 ${item.peer || '局域网设备'}`;
+    const openTarget = item.direction === 'send' ? item.path : item.destPath;
     return `<div class="transfer-card" data-tid="${esc(item.id)}">
       <div class="transfer-top">
         <span class="history-icon ${item.direction}">${icon(
@@ -542,6 +543,11 @@
         <span data-field="speed">${formatSpeed(item.speed)}</span>
         <span data-field="eta">剩余 ${formatEta(item)}</span>
         <span class="spacer"></span>
+        ${
+          openTarget
+            ? `<button class="text-btn" data-action="open-path" data-path="${esc(openTarget)}">打开目录</button>`
+            : ''
+        }
         <button class="text-btn" data-action="cancel" data-id="${esc(item.id)}">取消</button>
       </div>
     </div>`;
@@ -603,6 +609,22 @@
             item.destPath
           )}</span><button class="text-btn" data-action="open-mihoyo-launcher">打开启动器</button></div>`
         : '';
+    // 发送记录打开源目录，接收记录打开落盘目录；失败/取消的发送任务可以继续传输
+    const openTarget = item.direction === 'send' ? item.path : item.destPath;
+    const canResume =
+      item.direction === 'send' &&
+      Boolean(item.path) &&
+      (item.status === 'failed' || item.status === 'cancelled');
+    const actions = [
+      openTarget
+        ? `<button class="text-btn" data-action="open-path" data-path="${esc(openTarget)}">${
+            item.direction === 'send' ? '打开源目录' : '打开文件夹'
+          }</button>`
+        : '',
+      canResume ? `<button class="text-btn" data-action="resume" data-id="${esc(item.id)}">续传</button>` : '',
+    ]
+      .filter(Boolean)
+      .join('');
     return `<div class="history-row">
       <span class="history-icon ${item.direction}">${icon(
       item.direction === 'send' ? 'upload' : 'download',
@@ -613,6 +635,7 @@
         <div class="history-meta">${esc(peerText)} · ${formatBytes(
       item.bytesDone || item.totalBytes
     )} · ${formatTime(item.finishedAt)}</div>
+        ${actions ? `<div class="history-actions">${actions}</div>` : ''}
         ${mihoyoHint}
       </div>
       <span class="chip ${chipClass}">${chipText}</span>
@@ -1040,6 +1063,19 @@
     if (action === 'cancel') {
       const result = await api.cancelTransfer(target.dataset.id);
       if (!result.ok) toast(result.error || '取消失败', 'error');
+      return;
+    }
+    if (action === 'resume') {
+      target.disabled = true;
+      const result = await api.resumeTransfer(target.dataset.id);
+      if (!result.ok) {
+        target.disabled = false;
+        toast(result.error || '续传失败', 'error');
+        return;
+      }
+      toast('已开始续传，已完成的文件会自动跳过');
+      state.view = 'transfers';
+      await pullTransfers();
       return;
     }
     if (action === 'open-path') {

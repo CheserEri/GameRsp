@@ -200,13 +200,15 @@ async function runPool(items, limit, worker) {
   await Promise.all(workers);
 }
 
-async function cancel(host, port, id) {
+async function cancel(host, port, id, reason = '') {
   try {
     await requestJson({
       host,
       port,
       path: `/api/transfers/${id}/cancel`,
       method: 'POST',
+      // 失败中止时把真实原因带给接收端，避免对方只看到“对方取消了传输”
+      body: reason ? { reason } : null,
       timeout: 3000,
     });
   } catch {
@@ -382,7 +384,7 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
       speed: 0,
       error: err.message,
     });
-    await cancel(host, port, id);
+    await cancel(host, port, id, err.message);
     throw err;
   }
 }
