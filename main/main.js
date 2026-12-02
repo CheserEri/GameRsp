@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 
 const { Settings } = require('./lib/settings');
 const { scanAll } = require('./lib/games');
@@ -13,6 +14,7 @@ const { ping, sendGame } = require('./lib/transfer/client');
 const { History } = require('./lib/history');
 const { Discovery } = require('./lib/discovery');
 const { getLauncherIcons } = require('./lib/launchers');
+const mihoyo = require('./lib/games/mihoyo');
 
 const APP_VERSION = '0.1.4';
 
@@ -339,6 +341,18 @@ function registerIpc() {
     if (!target) return { ok: false, error: '路径为空' };
     const result = await shell.openPath(String(target));
     return result ? { ok: false, error: result } : { ok: true };
+  });
+
+  ipcMain.handle('launcher:open', async (_event, name) => {
+    if (name !== 'mihoyo') return { ok: false, error: '暂不支持该启动器' };
+    const exe = await mihoyo.findLauncherExe();
+    if (!exe) return { ok: false, error: '未找到米哈游启动器' };
+    try {
+      spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
   });
 
   ipcMain.on('window:minimize', () => win && win.minimize());

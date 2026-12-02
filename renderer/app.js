@@ -596,6 +596,13 @@
     const chipText = item.status === 'done' ? '已完成' : item.status === 'failed' ? '失败' : '已取消';
     const peerText =
       item.direction === 'send' ? `发送到 ${item.peer || '目标设备'}` : `来自 ${item.peer || '局域网设备'}`;
+    // 米哈游启动器不读外部清单，接收后需用户在启动器里定位一次目录
+    const mihoyoHint =
+      item.direction === 'receive' && item.status === 'done' && item.launcher === 'mihoyo' && item.destPath
+        ? `<div class="history-hint">需在米哈游启动器中点“已安装？定位游戏”，选择：<span class="history-hint-path">${esc(
+            item.destPath
+          )}</span><button class="text-btn" data-action="open-mihoyo-launcher">打开启动器</button></div>`
+        : '';
     return `<div class="history-row">
       <span class="history-icon ${item.direction}">${icon(
       item.direction === 'send' ? 'upload' : 'download',
@@ -606,6 +613,7 @@
         <div class="history-meta">${esc(peerText)} · ${formatBytes(
       item.bytesDone || item.totalBytes
     )} · ${formatTime(item.finishedAt)}</div>
+        ${mihoyoHint}
       </div>
       <span class="chip ${chipClass}">${chipText}</span>
     </div>`;
@@ -1037,6 +1045,11 @@
     if (action === 'open-path') {
       const result = await api.openPath(target.dataset.path);
       if (!result.ok) toast(result.error || '无法打开目录', 'error');
+      return;
+    }
+    if (action === 'open-mihoyo-launcher') {
+      const result = await api.openLauncher('mihoyo');
+      if (!result.ok) toast(result.error || '无法打开米哈游启动器', 'error');
       return;
     }
     if (action === 'remove-custom') {

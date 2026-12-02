@@ -52,6 +52,30 @@ async function readSteamManifest(game) {
   return null;
 }
 
+// 读取 Epic 的 .item 清单，随传输发给接收端，对方写入后 Epic 才能识别为已安装
+async function readEpicManifest(game) {
+  if (!game || game.launcher !== 'epic') return null;
+  const appName = String(game.appId || '').trim();
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(appName)) return null;
+  const programData = process.env.ProgramData || 'C:\\ProgramData';
+  const dir = path.join(programData, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests');
+  const candidates = [];
+  if (game.meta && game.meta.itemFile) candidates.push(path.join(dir, String(game.meta.itemFile)));
+  candidates.push(path.join(dir, `${appName}.item`));
+  for (const file of candidates) {
+    try {
+      const text = await fsp.readFile(file, 'utf8');
+      if (text.length > 64 * 1024) continue;
+      const data = JSON.parse(text);
+      if (String(data.AppName || '').toLowerCase() !== appName.toLowerCase()) continue;
+      return { appName: String(data.AppName), text };
+    } catch {
+      // 清单不存在或解析失败时跳过
+    }
+  }
+  return null;
+}
+
 function requestJson({ host, port, path: reqPath, method = 'GET', body = null, timeout = 10000 }) {
   return new Promise((resolve, reject) => {
     const payload = body == null ? null : Buffer.from(JSON.stringify(body), 'utf8');
@@ -214,6 +238,7 @@ async function sendGame({ host, port, game, sourceDevice, clientId, signal, onPr
       fileCount: files.length,
       sourceDevice: sourceDevice || '',
       steamManifest: await readSteamManifest(game),
+      epicManifest: await readEpicManifest(game),
     },
     timeout: 15000,
   });

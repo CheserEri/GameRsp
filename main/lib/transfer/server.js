@@ -69,6 +69,22 @@ function normalizeSteamManifest(value, launcher) {
   return { appId, text: value.text };
 }
 
+// 只接受来自发送端、结构正确且体积受限的 Epic 清单
+function normalizeEpicManifest(value, launcher) {
+  if (launcher !== 'epic' || !value || typeof value.text !== 'string') return null;
+  const appName = String(value.appName || '').trim();
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(appName)) return null;
+  if (value.text.length > 64 * 1024) return null;
+  let data = null;
+  try {
+    data = JSON.parse(value.text);
+  } catch {
+    return null;
+  }
+  if (!data || String(data.AppName || '').toLowerCase() !== appName.toLowerCase()) return null;
+  return { appName, data };
+}
+
 class TransferServer {
   constructor({ getSettings, onEvent, onFinished }) {
     this.getSettings = getSettings;
@@ -336,6 +352,7 @@ class TransferServer {
       sourcePath: String(body.sourcePath || ''),
       sourceDevice: String(body.sourceDevice || ''),
       steamManifest: normalizeSteamManifest(body.steamManifest, launcher),
+      epicManifest: normalizeEpicManifest(body.epicManifest, launcher),
       peer: normalizePeer(req.socket.remoteAddress),
       destPath,
       totalBytes: Number(body.totalBytes || 0),
@@ -506,6 +523,48 @@ class TransferServer {
     await fsp.rename(tmp, file);
   }
 
+  // 把发送端的 Epic 清单写入本机，并同步 LauncherInstalled.dat，Epic 重启后即可识别
+  async writeEpicManifest(session) {
+    const manifest = session.epicManifest;
+    if (!manifest) return;
+    const programData = process.env.ProgramData || 'C:\\ProgramData';
+    const manifestsDir = path.join(programData, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests');
+    if (!fs.existsSync(manifestsDir)) return;
+    const data = {
+      ...manifest.data,
+      InstallLocation: session.destPath,
+      InstallSize: Math.max(0, Number(session.totalBytes) || 0),
+    };
+    const file = path.join(manifestsDir, `${manifest.appName}.item`);
+    const tmp = `${file}.gamersp-tmp`;
+    await fsp.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
+    await fsp.rename(tmp, file);
+
+    const installedFile = path.join(programData, 'Epic', 'UnrealEngineLauncher', 'LauncherInstalled.dat');
+    if (!fs.existsSync(installedFile)) return;
+    let installed = { InstallationList: [] };
+    try {
+      installed = JSON.parse(await fsp.readFile(installedFile, 'utf8'));
+    } catch {
+      installed = { InstallationList: [] };
+    }
+    const list = Array.isArray(installed.InstallationList) ? installed.InstallationList : [];
+    const entry = {
+      InstallLocation: session.destPath,
+      AppName: manifest.appName,
+      AppVersion: String(data.AppVersionString || data.AppVersion || ''),
+    };
+    installed.InstallationList = [
+      ...list.filter(
+        (item) => String((item && item.AppName) || '').toLowerCase() !== manifest.appName.toLowerCase()
+      ),
+      entry,
+    ];
+    const installedTmp = `${installedFile}.gamersp-tmp`;
+    await fsp.writeFile(installedTmp, JSON.stringify(installed, null, 2), 'utf8');
+    await fsp.rename(installedTmp, installedFile);
+  }
+
   async completeTransfer(req, res, session) {
     // 已取消/失败的会话不能被收尾请求重新改写成完成
     if (session.status !== 'active') {
@@ -539,6 +598,11 @@ class TransferServer {
         await this.writeSteamManifest(session);
       } catch {
         // 清单写入失败不影响传输结果，文件仍已完整落地
+      }
+      try {
+        await this.writeEpicManifest(session);
+      } catch {
+        // Epic 未安装或清单写入失败时忽略
       }
       this.finish(session, 'done');
       return sendJson(res, 200, { ok: true, destPath: session.destPath });

@@ -25,8 +25,8 @@ const EXE_GAMES = {
   'bh3.exe': 'bh3_cn',
 };
 
-// 从卸载注册表找到米哈游启动器安装位置，返回其 games 目录（仅存在的）
-async function readLauncherGameRoots() {
+// 从卸载注册表找到米哈游启动器的安装目录（仅存在的）
+async function readLauncherInstallLocations() {
   const script = [
     '$roots=@()',
     "$keys=@('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')",
@@ -35,13 +35,26 @@ async function readLauncherGameRoots() {
   ].join('\n');
   const data = await psJson(script);
   const locations = Array.isArray(data) ? data : data ? [data] : [];
+  const dirs = [];
+  for (const location of locations) {
+    const dir = String(location || '').trim();
+    if (!dir) continue;
+    const key = path.resolve(dir).toLowerCase();
+    if (dirs.some((item) => path.resolve(item).toLowerCase() === key)) continue;
+    if (await exists(dir)) dirs.push(dir);
+  }
+  return dirs;
+}
+
+// 启动器自带 games 目录（仅存在的），游戏目录被直接拷贝时用它来识别
+async function readLauncherGameRoots() {
   const candidates = [];
   const push = (dir) => {
     if (!dir) return;
     const key = path.resolve(dir).toLowerCase();
     if (!candidates.some((item) => path.resolve(item).toLowerCase() === key)) candidates.push(dir);
   };
-  for (const location of locations) push(path.join(String(location), 'games'));
+  for (const location of await readLauncherInstallLocations()) push(path.join(location, 'games'));
   for (const base of [
     process.env['ProgramFiles'],
     process.env['ProgramFiles(x86)'],
@@ -54,6 +67,17 @@ async function readLauncherGameRoots() {
     if (await exists(dir)) roots.push(dir);
   }
   return roots;
+}
+
+// 启动器主程序，用于接收完成后引导用户“定位游戏”
+async function findLauncherExe() {
+  for (const location of await readLauncherInstallLocations()) {
+    for (const name of ['launcher.exe', 'HYP.exe']) {
+      const exe = path.join(location, name);
+      if (await exists(exe)) return exe;
+    }
+  }
+  return '';
 }
 
 // 识别一个疑似游戏目录：优先读 config.ini 里的业务代号，其次按主程序名判断
@@ -204,4 +228,4 @@ async function scan() {
   return results;
 }
 
-module.exports = { scan, readHypEntries, readLauncherGameRoots };
+module.exports = { scan, readHypEntries, readLauncherGameRoots, findLauncherExe };

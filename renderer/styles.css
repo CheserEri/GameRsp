@@ -1257,6 +1257,23 @@ svg {
   text-overflow: ellipsis;
 }
 
+.history-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: #b45309;
+  white-space: normal;
+}
+
+.history-hint-path {
+  font-family: ui-monospace, Consolas, monospace;
+  color: var(--sub);
+  word-break: break-all;
+}
+
 .chip {
   height: 22px;
   padding: 0 9px;

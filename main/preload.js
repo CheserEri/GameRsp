@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('gamersp', {
   cancelTransfer: (id) => ipcRenderer.invoke('transfer:cancel', { id }),
   listTransfers: () => ipcRenderer.invoke('transfer:list'),
   openPath: (target) => ipcRenderer.invoke('shell:openPath', target),
+  openLauncher: (name) => ipcRenderer.invoke('launcher:open', name),
   onTransfer: (callback) => subscribe('transfer:update', callback),
   onTransferFinished: (callback) => subscribe('transfer:finished', callback),
   onMaximized: (callback) => subscribe('window:maximized', callback),
