@@ -16,7 +16,7 @@ const { Discovery } = require('./lib/discovery');
 const { getLauncherIcons } = require('./lib/launchers');
 const mihoyo = require('./lib/games/mihoyo');
 
-const APP_VERSION = '0.1.6';
+const APP_VERSION = '0.1.7';
 
 let win = null;
 let settings = null;

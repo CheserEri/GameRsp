@@ -312,6 +312,11 @@ class TransferServer {
     const body = await readJson(req);
     const name = String(body.name || '').trim();
     if (!name) return sendJson(res, 400, { error: '缺少游戏名称' });
+    // 目录名优先用源目录名（与启动器一致），避免显示名为中文时两台机器的目录名不一致
+    const folderName =
+      String(body.folderName || '').trim() ||
+      (body.sourcePath ? path.basename(String(body.sourcePath)) : '') ||
+      name;
 
     // 优先落到本机对应启动器的游戏目录（Steam 库的 steamapps/common 等），
     // 没装对应启动器或目录不可写时，回落到设置里的接收目录
@@ -330,7 +335,7 @@ class TransferServer {
     for (const root of roots) {
       try {
         await fsp.mkdir(root, { recursive: true });
-        const target = this.resolveTargetDir(root, name);
+        const target = this.resolveTargetDir(root, folderName);
         await fsp.mkdir(target, { recursive: true });
         destPath = target;
         break;
