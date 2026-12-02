@@ -573,11 +573,26 @@ class TransferServer {
     const programData = process.env.ProgramData || 'C:\\ProgramData';
     const manifestsDir = path.join(programData, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests');
     if (!fs.existsSync(manifestsDir)) return;
-    const data = {
-      ...manifest.data,
-      InstallLocation: session.destPath,
-      InstallSize: Math.max(0, Number(session.totalBytes) || 0),
+    // 清单里 ManifestLocation / CompleteManifestPath / StagingLocation 等字段记录的是发送端路径，
+    // 只改 InstallLocation 会让 Epic 找不到本机 manifest，进而判定需要修复并重新下载
+    const sourceRoot = String(session.sourcePath || manifest.data.InstallLocation || '').replace(/[\\/]+$/, '');
+    const destRoot = String(session.destPath || '').replace(/[\\/]+$/, '');
+    const rewritePath = (value) => {
+      if (typeof value !== 'string' || !sourceRoot || !destRoot) return value;
+      const prefix = sourceRoot.toLowerCase();
+      const current = value.toLowerCase();
+      if (current === prefix) return destRoot;
+      if (current.startsWith(`${prefix}\\`) || current.startsWith(`${prefix}/`)) {
+        return destRoot + value.slice(sourceRoot.length);
+      }
+      return value;
     };
+    const data = {};
+    for (const [key, value] of Object.entries(manifest.data)) {
+      data[key] = Array.isArray(value) ? value.map(rewritePath) : rewritePath(value);
+    }
+    data.InstallLocation = destRoot;
+    data.InstallSize = Math.max(0, Number(session.totalBytes) || 0);
     const file = path.join(manifestsDir, `${manifest.appName}.item`);
     const tmp = `${file}.gamersp-tmp`;
     await fsp.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
