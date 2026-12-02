@@ -39,6 +39,9 @@ async function findReceiveRoot(launcher) {
         const dir = String(entry.installPath || '').trim();
         if (dir && (await exists(dir))) return path.dirname(dir);
       }
+      // 启动器没有登记任何游戏时，直接用启动器自带的 games 目录
+      const roots = await mihoyo.readLauncherGameRoots();
+      if (roots.length) return roots[0];
       return null;
     }
   } catch {
