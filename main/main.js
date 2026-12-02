@@ -14,7 +14,7 @@ const { History } = require('./lib/history');
 const { Discovery } = require('./lib/discovery');
 const { getLauncherIcons } = require('./lib/launchers');
 
-const APP_VERSION = '0.1.3';
+const APP_VERSION = '0.1.4';
 
 let win = null;
 let settings = null;
