@@ -259,6 +259,10 @@
       active: active.map((item) => ({ ...item })),
       history: history.map((item) => ({ ...item })),
     }),
+    clearHistory: async () => {
+      history.length = 0;
+      return { ok: true };
+    },
     openPath: async () => ({ ok: true }),
     onTransfer: (cb) => {
       updateListeners.add(cb);

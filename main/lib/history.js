@@ -63,6 +63,11 @@ class History {
   list() {
     return this.items.slice(0, MAX_ITEMS);
   }
+
+  clear() {
+    this.items = [];
+    this.save();
+  }
 }
 
 module.exports = { History };

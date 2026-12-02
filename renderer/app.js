@@ -650,6 +650,15 @@
           <div class="head-main"><h1>传输记录</h1></div>
           <div class="head-sub">当前 ${active.length} 个进行中的任务 · 历史 ${history.length} 条</div>
         </div>
+        ${
+          history.length
+            ? `<button class="text-btn" data-action="clear-history" style="margin-left:auto">${icon(
+                'trash',
+                13,
+                2
+              )} 清除记录</button>`
+            : ''
+        }
       </div>
       <section style="margin-bottom:26px">
         <div class="section-head"><h2>进行中</h2></div>
@@ -969,6 +978,34 @@
     });
   }
 
+  function confirmClearHistory() {
+    modalRoot.innerHTML = `<div class="modal-mask">
+      <div class="modal">
+        <h3>清除传输记录</h3>
+        <p>只清空这里的传输历史，不会删除已接收或已发送的游戏文件。</p>
+        <div class="modal-actions">
+          <button class="btn" id="modal-cancel">取消</button>
+          <button class="btn primary" id="modal-ok">清除</button>
+        </div>
+      </div>
+    </div>`;
+    document.getElementById('modal-cancel').addEventListener('click', closeModal);
+    document.getElementById('modal-ok').addEventListener('click', async () => {
+      const result = await api.clearHistory();
+      closeModal();
+      if (result && result.ok === false) {
+        toast(result.error || '清除失败', 'error');
+        return;
+      }
+      state.transfers = { active: state.transfers.active, history: [] };
+      toast('已清除传输记录');
+      renderAll();
+    });
+    document.querySelector('.modal-mask').addEventListener('click', (event) => {
+      if (event.target.classList.contains('modal-mask')) closeModal();
+    });
+  }
+
   async function selectPeer(peerId) {
     const peer = state.discovered.find((item) => item.id === peerId);
     if (!peer) return;
@@ -1091,6 +1128,10 @@
     if (action === 'remove-custom') {
       const game = gameById(target.dataset.id);
       if (game) confirmRemove(game);
+      return;
+    }
+    if (action === 'clear-history') {
+      confirmClearHistory();
       return;
     }
     if (action === 'pick-dir') {

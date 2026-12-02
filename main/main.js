@@ -16,7 +16,7 @@ const { Discovery } = require('./lib/discovery');
 const { getLauncherIcons } = require('./lib/launchers');
 const mihoyo = require('./lib/games/mihoyo');
 
-const APP_VERSION = '0.1.8';
+const APP_VERSION = '0.1.9';
 
 let win = null;
 let settings = null;
@@ -378,6 +378,11 @@ function registerIpc() {
     ],
     history: history ? history.list() : [],
   }));
+
+  ipcMain.handle('history:clear', () => {
+    if (history) history.clear();
+    return { ok: true };
+  });
 
   ipcMain.handle('shell:openPath', async (_event, target) => {
     if (!target) return { ok: false, error: '路径为空' };

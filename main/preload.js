@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('gamersp', {
   resumeTransfer: (id) => ipcRenderer.invoke('transfer:resume', { id }),
   cancelTransfer: (id) => ipcRenderer.invoke('transfer:cancel', { id }),
   listTransfers: () => ipcRenderer.invoke('transfer:list'),
+  clearHistory: () => ipcRenderer.invoke('history:clear'),
   openPath: (target) => ipcRenderer.invoke('shell:openPath', target),
   openLauncher: (name) => ipcRenderer.invoke('launcher:open', name),
   onTransfer: (callback) => subscribe('transfer:update', callback),
